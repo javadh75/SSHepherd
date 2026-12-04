@@ -48,6 +48,50 @@ When you are ready to write, `sshepherd apply --config adopted.yaml` shows the p
 
 ## Common tasks
 
+### Give a teammate access to one server
+
+Alice needs the existing `deploy` account on `web-1`. Append these entries to your manifest’s existing lists, replacing the sample public key with Alice’s verified key. Keep the existing operator grant.
+
+```yaml
+users:
+  - name: alice
+    keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU
+access:
+  - user: alice
+    servers: [web-1]
+```
+
+```sh
+sshepherd validate
+sshepherd apply --server web-1 --dry-run
+```
+
+On a server that otherwise matches the manifest, look for a single addition. With the sample key, the plan row reads:
+
+```text
+  +  alice  SHA256:4A9jyZBOhnKZvcGQ6TRFbf5Gymb41AfYvYaVmWHD+G4  ssh-ed25519  add (authorized, missing)
+```
+
+### Revoke a lost laptop key
+
+Alice has a laptop key and a separate backup key. Use a trusted copy of the lost laptop’s **public** key to identify its fingerprint. Confirm it differs from her backup, then preview revocation.
+
+```sh
+ssh-keygen -lf alice-laptop.pub
+sshepherd revoke --key alice-laptop.pub --dry-run
+```
+
+Once the preview names the right key, run the revocation with a sweep:
+
+```sh
+sshepherd revoke --key alice-laptop.pub --sweep
+```
+
+This removes the lost key from its grants and checks the other managed accounts for copies. Alice’s backup retains its grants. A sweep hit exits `2`; review any unreachable accounts before declaring the key gone. [Revocation guide](docs/guide/revoke.md)
+
+### More commands
+
 | I want to… | Example |
 | --- | --- |
 | Check one server | [`sshepherd audit --server web-1`](docs/guide/audit.md) |
@@ -56,6 +100,12 @@ When you are ready to write, `sshepherd apply --config adopted.yaml` shows the p
 | Stage a replacement login key | [`sshepherd rotate alice --old old.pub --new new.pub --keep-old`](docs/guide/rotate.md) |
 
 These examples use the default manifest, `sshepherd.yaml`. Add `--config adopted.yaml` to continue with the reviewed copy above.
+
+## Fleet recipes
+
+- [Audit a private server through a bastion](docs/guide/private-routes.md#audit-a-private-server).
+- [Preserve Gitea’s forced-command keys alongside a team key](docs/guide/manifest.md#a-gitea-account).
+- [Pilot hybrid SSH key exchange on one route](docs/guide/private-routes.md#pilot-hybrid-key-exchange).
 
 ## Documentation
 
