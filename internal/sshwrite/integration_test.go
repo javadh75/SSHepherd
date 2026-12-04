@@ -1025,7 +1025,9 @@ func TestIntegrationProbeMaxAuthTriesRestores(t *testing.T) {
 	before := remoteOut(t, w.Dialer, srv, `cat "$HOME/.ssh/authorized_keys"`)
 	var files []keyfile.Identity
 	var survivors []string
-	for i := byte(0); i < 4; i++ {
+	// Some sshd builds allow an initial budget of unsigned public-key queries
+	// before rejected offers count toward the account's MaxAuthTries limit.
+	for i := byte(0); i < 16; i++ {
 		k := sshtest.Key(100 + i)
 		files = append(files, sshtest.Identity(t, "/k/refused", k))
 		survivors = append(survivors, sshtest.Fingerprint(t, k))
