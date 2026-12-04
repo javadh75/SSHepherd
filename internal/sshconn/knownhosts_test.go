@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/javadh75/SSHepherd/internal/sshconn/sshtest"
+	"github.com/javadh75/SSHepherd/internal/testkeys"
 )
 
 func authorizedLine(k ssh.PublicKey) string {
@@ -55,7 +56,7 @@ func TestHostKeyAlgorithms(t *testing.T) {
 			wantFirst: []string{ssh.KeyAlgoECDSA256}},
 		{name: "matching CA puts certificates first", addr: addr, certs: true,
 			lines:     []string{"@cert-authority *.example.com " + authorizedLine(ca), line(addr, ed)},
-			wantFirst: []string{ssh.CertAlgoED25519v01}},
+			wantFirst: []string{certHostKeyAlgos[0]}},
 		{name: "non-matching CA offers no certificates", addr: addr,
 			lines:     []string{"@cert-authority *.example.org " + authorizedLine(ca), line(addr, ed)},
 			wantFirst: []string{ssh.KeyAlgoED25519}},
@@ -82,7 +83,7 @@ func TestHostKeyAlgorithms(t *testing.T) {
 			if len(got) < len(tt.wantFirst) || !slices.Equal(got[:len(tt.wantFirst)], tt.wantFirst) {
 				t.Errorf("algos = %v, want prefix %v", got, tt.wantFirst)
 			}
-			hasCert := slices.ContainsFunc(got, func(a string) bool { return strings.Contains(a, "-cert-") })
+			hasCert := slices.ContainsFunc(got, func(a string) bool { return strings.Contains(a, "-cert-") || strings.HasSuffix(a, "-cert") })
 			if hasCert != tt.certs {
 				t.Errorf("certificate algorithms offered = %v, want %v (%v)", hasCert, tt.certs, got)
 			}
@@ -103,5 +104,27 @@ func TestLoadKnownHostsErrors(t *testing.T) {
 	bad := sshtest.KnownHostsFile(t, "host ssh-ed25519 not-base64!")
 	if _, err := LoadKnownHosts(bad); err == nil {
 		t.Error("malformed known_hosts loaded without error")
+	}
+}
+
+// TestHybridHostPin requires native signature verification before advertising a
+// composite host key. A public-key inventory entry cannot establish host trust.
+func TestHybridHostPin(t *testing.T) {
+	const hybrid = "ssh-mldsa44-ed25519"
+	const address = "hybrid.example.org:22"
+	line := testkeys.HybridLine()
+	path := sshtest.KnownHostsFile(t, "hybrid.example.org "+line)
+	kh, err := LoadKnownHosts(path)
+	if !slices.Contains(ssh.SupportedAlgorithms().HostKeys, hybrid) {
+		if err == nil || slices.Contains(plainHostKeyAlgos, hybrid) {
+			t.Fatal("accepted or offered a hybrid pin without a native host verifier")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if algs := kh.HostKeyAlgorithms(address); len(algs) == 0 || algs[0] != hybrid {
+		t.Fatalf("pinned hybrid is not preferred: %v", algs)
 	}
 }

@@ -256,3 +256,31 @@ func TestHostKeyAlertsDedupeManagedBastion(t *testing.T) {
 		t.Errorf("ExitCode = %d, want 2", code)
 	}
 }
+
+// Both routes reach the bastion, but only one target authenticates. Preserve
+// the evidence for both reads, even when reading the target fails.
+func TestRenderKeyExchangesGolden(t *testing.T) {
+	cfg := bastionManifest(t, 2)
+	key := []byte(testkeys.Line(t, 1) + "\n")
+	edge := fleet.KeyExchange{Server: "edge", Algorithm: "mlkem768x25519-sha256", Protection: "hybrid", HostKeyAlgorithm: "ssh-ed25519"}
+	reader := &fakeReader{byName: map[string]fleet.ReadResult{
+		"db-1": {Content: key},
+		"web-01": {Content: key, KeyExchanges: []fleet.KeyExchange{
+			edge, {Server: "web-01", Algorithm: "curve25519-sha256", Protection: "classical", HostKeyAlgorithm: "ssh-ed25519"},
+		}},
+		"web-02": {KeyExchanges: []fleet.KeyExchange{
+			edge, {Server: "web-02", Protection: "unknown"},
+		}},
+	}}
+	reader.errs = map[string]error{"web-02": context.DeadlineExceeded}
+	results := Run(t.Context(), cfg, reader, Options{Parallel: 2})
+	if !results[2].Compliant() || ExitCode(cfg, results[2:3]) != 0 {
+		t.Fatal("classical key exchange changed the compliant target's audit outcome")
+	}
+	for _, r := range results {
+		if len(r.KeyExchanges) != len(reader.byName[r.Server.Name].KeyExchanges) {
+			t.Fatalf("%s: lost route observations: %+v", r.Server.Name, r.KeyExchanges)
+		}
+	}
+	renderBoth(t, cfg, results, "report_key_exchanges")
+}

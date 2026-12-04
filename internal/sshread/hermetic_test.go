@@ -140,6 +140,10 @@ func TestReadWithKeyFileNoAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadAuthorizedKeys with a key file and no agent: %v", err)
 	}
+	want := []fleet.KeyExchange{{Server: srv.Name, Algorithm: ssh.KeyExchangeMLKEM768X25519, Protection: "hybrid", HostKeyAlgorithm: "ssh-ed25519"}}
+	if !slices.Equal(res.KeyExchanges, want) {
+		t.Errorf("direct handshake = %+v, want %+v", res.KeyExchanges, want)
+	}
 	if res.SessionKeyFP != sshtest.Fingerprint(t, sshtest.Key(1)) {
 		t.Errorf("SessionKeyFP = %q, want the key file's fingerprint", res.SessionKeyFP)
 	}
@@ -295,7 +299,11 @@ func TestReadFailsClosedOnBadPosture(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			_, err := c.ReadAuthorizedKeys(ctx, config.Server{Name: "web-1", Host: srv.Host, Port: srv.Port, User: "deploy"})
+			res, err := c.ReadAuthorizedKeys(ctx, config.Server{Name: "web-1", Host: srv.Host, Port: srv.Port, User: "deploy"})
+			want := []fleet.KeyExchange{{Server: "web-1", Algorithm: ssh.KeyExchangeMLKEM768X25519, Protection: "hybrid", HostKeyAlgorithm: "ssh-ed25519"}}
+			if !slices.Equal(res.KeyExchanges, want) {
+				t.Errorf("authenticated route after posture error = %+v, want %+v", res.KeyExchanges, want)
+			}
 			if fleet.ErrorKindOf(err) != fleet.ErrorKindRemote || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want a remote error containing %q", err, tt.want)
 			}

@@ -170,8 +170,8 @@ func TestRotateKeepOldHintRows(t *testing.T) {
 			t.Fatalf("exit = %d\n%s", code, errBuf.String())
 		}
 		inOrderCmd(t, out.String(),
-			"finish with: sshepherd revoke --key "+fpOf(t, 1)+" --config "+cfg+" --operator\n"+
-				"if the old key is how this machine logs in, run the finish with --identity pointing at the new key's private key, or the lockout guard will refuse it\n")
+			"finish with: sshepherd rotate --finish-overlap --old "+fpOf(t, 1)+" --new "+fpOf(t, 5)+" --config "+cfg+" --operator -- ops\n"+
+				"load the replacement into your agent or pass its supported private key with --identity for the exact login proof\n")
 		if u := readCfg(t, cfg).Users[0]; !u.Operator || len(u.Keys) != 2 {
 			t.Errorf("ops = %+v, want an operator with both keys", u)
 		}

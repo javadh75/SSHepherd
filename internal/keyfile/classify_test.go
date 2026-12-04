@@ -60,6 +60,7 @@ func TestClassifyRefusesBeforeAnyPrompt(t *testing.T) {
 		{"malformed KDF options", editOpenSSH(t, enc, func(h *opensshHeader) { h.KdfOpts = "x" }), []string{"malformed bcrypt KDF options"}},
 		{"rounds over 2048", withRounds(t, enc, 2049), []string{"bcrypt KDF rounds 2049 exceed the supported maximum of 2048", "ssh-keygen -p -a 100 -f /k"}},
 		{"two keys", editOpenSSH(t, plain, func(h *opensshHeader) { h.NumKeys = 2 }), []string{"holds 2 keys"}},
+		{"composite OpenSSH key file", editOpenSSH(t, enc, func(h *opensshHeader) { h.PubKey = pubBlob("ssh-mldsa44-ed25519") }), []string{"use ssh-add with an OpenSSH 10.6 or later agent"}},
 		{"ssh-dss public section", editOpenSSH(t, plain, func(h *opensshHeader) { h.PubKey = dssBlob() }), []string{"ssh-dss is disabled by default"}},
 		{"sk-ed25519 hardware key", editOpenSSH(t, plain, func(h *opensshHeader) { h.PubKey = pubBlob("sk-ssh-ed25519@openssh.com") }), []string{"hardware keys must be used via ssh-agent"}},
 		{"sk-ecdsa hardware key", editOpenSSH(t, plain, func(h *opensshHeader) { h.PubKey = pubBlob("sk-ecdsa-sha2-nistp256@openssh.com") }), []string{"hardware keys must be used via ssh-agent"}},

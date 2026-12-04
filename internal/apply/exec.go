@@ -214,7 +214,7 @@ func requestFor(p *ServerPlan, surviving []authkeys.Key, held []fleet.HeldKey, l
 	fps := probeOrderFor(p.Desired, surviving)
 	proof, paths := headlessProofFor(fps, surviving, held)
 	return fleet.WriteRequest{
-		Content: p.Rendered, Expect: p.Expect, Survivors: fps,
+		Content: p.Rendered, Expect: p.Expect, Survivors: fps, Replacement: p.VerifiedReplacement,
 		DisableKeys2: p.DisableKeys2(), SkipWrite: p.KeysUnchanged(), HeadlessProof: proof,
 		ProbeForward: p.ProbeForward,
 		OnWarning: func(cause string) {

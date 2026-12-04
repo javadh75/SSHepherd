@@ -84,6 +84,7 @@ func (f CommitFunc) Commit(ctx context.Context, plans []apply.ServerPlan, fresh 
 
 // Request is one write run: what to plan, the seams, and the run's knobs.
 type Request struct {
+	Replacement      string          // optional exact overlap key, passed into the plan's installed-key check
 	Cfg              *config.Config  // the config the plan renders (the edited one for revoke/rotate)
 	Servers          []config.Server // the servers to plan, manifest order; never empty
 	Held             []fleet.HeldKey // preflight listing: the plan-time guard's ground truth
@@ -159,7 +160,7 @@ func plan(ctx context.Context, req Request) ([]apply.ServerPlan, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInterrupted, err) // nothing written: phase 2 never started
 	}
-	plans, err := apply.BuildWith(req.Cfg, results, req.Held, apply.BuildOptions{Bumped: req.Bumped})
+	plans, err := apply.BuildWith(req.Cfg, results, req.Held, apply.BuildOptions{Bumped: req.Bumped, Replacement: req.Replacement})
 	if err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}

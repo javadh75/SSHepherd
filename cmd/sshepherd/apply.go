@@ -295,12 +295,13 @@ func printDryRunBump(stdout io.Writer, log *slog.Logger, dryRun bool, b *apply.S
 // config, the affected servers and the edit's seams. runWorkflow maps it to
 // a workflow.Request and the Outcome to finish.
 type applySpec struct {
-	cfg        *config.Config               // the config the plan renders (the edited one for revoke/rotate)
-	former     *config.Config               // the as-loaded config before an edit; nil for plain apply
-	formerNote string                       // label note for keys only former owns: "" (revoked) or "rotated out"
-	servers    []config.Server              // the servers to plan, manifest order; never empty
-	preferKeys func(config.Server) []string // fingerprints offered on every dial (read and write)
-	header     func(io.Writer)              // printed to stdout before anything connects (not under --json); nil prints nothing
+	replacement string                       // rotate --finish-overlap only
+	cfg         *config.Config               // the config the plan renders (the edited one for revoke/rotate)
+	former      *config.Config               // the as-loaded config before an edit; nil for plain apply
+	formerNote  string                       // label note for keys only former owns: "" (revoked) or "rotated out"
+	servers     []config.Server              // the servers to plan, manifest order; never empty
+	preferKeys  func(config.Server) []string // fingerprints offered on every dial (read and write)
+	header      func(io.Writer)              // printed to stdout before anything connects (not under --json); nil prints nothing
 	// alwaysConfirm asks even when no server needs a write (the manifest
 	// edit is itself a change).
 	alwaysConfirm bool
@@ -341,12 +342,30 @@ func runWorkflow(cmd *cobra.Command, a *app, stdout io.Writer, rf *runFlags, ids
 		return err
 	}
 	pre.warnNoGrantedKeys(ctx, s.servers, s.preferKeys)
+	dialer := pre.dialer(s.cfg, s.preferKeys)
+	proofOutput := stdout
+	if rf.json {
+		proofOutput = io.Discard
+	}
+	prove := func(ctx context.Context, plans []apply.ServerPlan) bool {
+		return proveOverlap(ctx, log, proofOutput, s.cfg, dialer, plans, s.replacement)
+	}
+	commit := s.commit
+	if s.replacement != "" {
+		commit = func(ctx context.Context, plans []apply.ServerPlan, fresh []fleet.HeldKey) (bool, error) {
+			if !prove(ctx, plans) {
+				return false, workflow.ErrWithheld
+			}
+			return s.commit(ctx, plans, fresh)
+		}
+	}
 	out, err := workflow.Apply(ctx, workflow.Request{
+		Replacement:      s.replacement,
 		Cfg:              s.cfg,
 		Servers:          s.servers,
 		Held:             pre.held,
 		Reader:           pre.reader(s.cfg, s.preferKeys),
-		Writer:           newWriter(pre.dialer(s.cfg, s.preferKeys), log),
+		Writer:           newWriter(dialer, log),
 		Relister:         pre.creds,
 		RelistLabel:      relistPrefix(pre.creds),
 		Parallel:         pre.parallel,
@@ -358,7 +377,7 @@ func runWorkflow(cmd *cobra.Command, a *app, stdout io.Writer, rf *runFlags, ids
 		Confirmer: workflow.ConfirmFunc(func(ctx context.Context, q string) (bool, error) {
 			return confirmGate(ctx, cmd, rf.yes, q)
 		}),
-		Committer: s.commit,
+		Committer: commit,
 		Reporter: textReporter{json: rf.json, stdout: stdout, log: log, cfg: s.cfg,
 			ropts: apply.RenderOptions{Color: a.reportColor, Former: s.former, FormerNote: s.formerNote}},
 		Log: log,
@@ -370,6 +389,12 @@ func runWorkflow(cmd *cobra.Command, a *app, stdout io.Writer, rf *runFlags, ids
 	}
 	if err != nil {
 		return err //nolint:wrapcheck // our own seams' errors (confirm gate, manifest commit), returned verbatim: their exit-3 text is user-facing
+	}
+	if rf.dryRun && s.replacement != "" {
+		prove(ctx, out.Plans)
+	}
+	if err := interrupted(ctx); s.replacement != "" && !out.Saved && err != nil {
+		return err
 	}
 	return s.finish(out, pre.fleetSession)
 }

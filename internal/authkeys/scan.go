@@ -23,6 +23,19 @@ type ScannedLine struct {
 // parsed exactly as ParseFile does; a comment line keeps every byte but its
 // trailing carriage returns, so RenderKept then ScanFile is a fixed point.
 func ScanFile(data []byte) []ScannedLine {
+	return scanFile(data, ParseLine)
+}
+
+// ScanFileForServer includes hybrid keys in externally managed sections on
+// servers where the operator enabled hybrid-key management.
+func ScanFileForServer(data []byte, manageHybrid bool) []ScannedLine {
+	if !manageHybrid {
+		return ScanFile(data)
+	}
+	return scanFile(data, ParseManagedLine)
+}
+
+func scanFile(data []byte, parse func(string) (*Key, error)) []ScannedLine {
 	var out []ScannedLine
 	var run []string
 	for i, line := range strings.Split(string(data), "\n") {
@@ -34,7 +47,7 @@ func ScanFile(data []byte) []ScannedLine {
 		case strings.HasPrefix(t, "#"):
 			run = append(run, strings.TrimRight(line, "\r"))
 		default:
-			if k, err := ParseLine(strings.TrimSuffix(line, "\r")); err == nil && k != nil {
+			if k, err := parse(strings.TrimSuffix(line, "\r")); err == nil && k != nil {
 				out = append(out, ScannedLine{Key: *k, Line: i + 1, Above: run})
 			}
 			run = nil

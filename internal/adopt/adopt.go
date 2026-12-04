@@ -108,7 +108,7 @@ func Build(cfg *config.Config, results []audit.ServerResult) Plan {
 		for _, pe := range r.ParseErrs {
 			p.Issues = append(p.Issues, Issue{Server: r.Server.Name, Detail: pe.Error()})
 		}
-		lines := linesByFingerprint(r.Content)
+		lines := linesByFingerprint(r.Content, r.Server.ManageHybridKeys)
 		for _, first := range r.Diff.Unauthorized {
 			// Revocation memory first (D2a): a tombstoned key is never
 			// adopted — not even as an Issue that would move adopt's exit
@@ -215,8 +215,8 @@ func ownerSkip(cfg *config.Config, owner, server, fp string) (Warning, bool) {
 // linesByFingerprint indexes every parsed line of a server's file by
 // fingerprint, in file order. audit's Diff keeps only the first line per
 // fingerprint; sshd reads them all.
-func linesByFingerprint(content []byte) map[string][]authkeys.Key {
-	keys, _ := authkeys.ParseFile(content) // parse errors are already Issues (r.ParseErrs)
+func linesByFingerprint(content []byte, manageHybrid bool) map[string][]authkeys.Key {
+	keys, _ := authkeys.ParseFileForServer(content, manageHybrid) // parse errors are already Issues (r.ParseErrs)
 	return authkeys.LinesByFingerprint(keys)
 }
 

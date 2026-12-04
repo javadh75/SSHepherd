@@ -38,29 +38,40 @@ type Key struct {
 // character is '#') are not entries and return (nil, nil). Options are
 // split, not judged: IgnoredBySSHD says whether sshd accepts them.
 func ParseLine(line string) (*Key, error) {
-	k, _, err := parseLine(line)
+	k, _, err := parseLine(line, false)
+	return k, err
+}
+
+// ParseManagedLine also reads OpenSSH hybrid public material for use in
+// the manifest and on servers that opt into managing these keys.
+func ParseManagedLine(line string) (*Key, error) {
+	k, _, err := parseLine(line, true)
 	return k, err
 }
 
 // parseLine is ParseLine, also returning the public key (RenderLine
 // re-marshals it).
-func parseLine(line string) (*Key, ssh.PublicKey, error) {
+func parseLine(line string, manageHybrid bool) (*Key, publicMaterial, error) {
 	text := cString(line)
 	if t := strings.TrimSpace(text); t == "" || t[0] == '#' {
 		return nil, nil, nil
 	}
-	f, err := readLine(text)
+	f, err := readLine(text, manageHybrid)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse authorized_keys line: %w", err)
 	}
-	weak, bits := StrengthIssue(f.pub)
+	var weak string
+	var bits int
+	if native, ok := f.pub.(ssh.PublicKey); ok {
+		weak, bits = StrengthIssue(native)
+	}
 	return &Key{
 		Weak:        weak,
 		WeakBits:    bits,
 		Type:        f.pub.Type(),
 		Comment:     strings.TrimSpace(f.comment),
 		Options:     f.options,
-		Fingerprint: ssh.FingerprintSHA256(f.pub),
+		Fingerprint: fingerprintOf(f.pub),
 		Raw:         strings.TrimRightFunc(strings.TrimLeft(line, fieldSeparators), unicode.IsSpace),
 	}, f.pub, nil
 }
@@ -147,11 +158,23 @@ func RenderTextIssue(s string) string {
 // carrying its 1-based line number, so a file can be partially usable while
 // still reporting exactly what could not be read.
 func ParseFile(data []byte) ([]Key, []ParseError) {
+	return parseFile(data, ParseLine)
+}
+
+// ParseFileForServer applies the managed file's hybrid-key policy.
+func ParseFileForServer(data []byte, manageHybrid bool) ([]Key, []ParseError) {
+	if !manageHybrid {
+		return ParseFile(data)
+	}
+	return parseFile(data, ParseManagedLine)
+}
+
+func parseFile(data []byte, parse func(string) (*Key, error)) ([]Key, []ParseError) {
 	var keys []Key
 	var errs []ParseError
 	for i, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSuffix(line, "\r")
-		k, err := ParseLine(line)
+		k, err := parse(line)
 		switch {
 		case err != nil:
 			errs = append(errs, ParseError{Line: i + 1, Err: err})

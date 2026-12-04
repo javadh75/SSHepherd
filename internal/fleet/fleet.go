@@ -1,11 +1,21 @@
 package fleet
 
+// KeyExchange describes the initial SSH key exchange on one leg of a route.
+type KeyExchange struct {
+	Server           string `json:"server"`
+	Algorithm        string `json:"algorithm,omitempty"`
+	Protection       string `json:"protection"`
+	HostKeyAlgorithm string `json:"host_key_algorithm,omitempty"`
+}
+
 // ReadResult is the outcome of reading a server's authorized_keys.
 // FileAbsent means login succeeded but the audited file does not exist —
 // a strong signal sshd consults a different key source on that host.
 type ReadResult struct {
-	Content    []byte
-	FileAbsent bool
+	// KeyExchanges follows the configured route, outermost bastion first.
+	KeyExchanges []KeyExchange
+	Content      []byte
+	FileAbsent   bool
 	// SessionKeyFP is the SHA256 fingerprint of the key (--identity file or
 	// agent) that completed
 	// this read's SSH handshake — apply's guard note ("removes the key this

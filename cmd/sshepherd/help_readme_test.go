@@ -96,11 +96,6 @@ func (s flagSet) of(cmd *cobra.Command) *pflag.FlagSet {
 // "Top-level flags" (root-only, e.g. --version), so the README never calls
 // a root-only flag global.
 func TestHelpMatchesREADMETables(t *testing.T) {
-	raw, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Fatalf("README: %v", err)
-	}
-	readme := string(raw)
 	var out, errBuf bytes.Buffer
 	root := newRootCmd(&app{}, &out, &errBuf)
 	root.InitDefaultVersionFlag() // cobra adds --version lazily at Execute
@@ -132,7 +127,13 @@ func TestHelpMatchesREADMETables(t *testing.T) {
 					t.Fatalf("no %s command", tc.name)
 				}
 			}
-			rows := readmeFlagRows(t, readme, tc.heading)
+			page, heading := tc.name, tc.heading
+			if page == "" {
+				page = "commands"
+			} else {
+				heading = strings.Replace(heading, "### ", "# ", 1)
+			}
+			rows := readmeFlagRows(t, "\n"+guideText(t, page), heading)
 			defaults := map[string]string{}
 			var got []string
 			for _, r := range rows {
@@ -177,10 +178,10 @@ func TestHelpShowsIdentityVarnames(t *testing.T) {
 	}
 }
 
-// readmeText returns the repository README.
-func readmeText(t *testing.T) string {
+// guideText reads a published user guide.
+func guideText(t *testing.T, page string) string {
 	t.Helper()
-	raw, err := os.ReadFile("../../README.md")
+	raw, err := os.ReadFile("../../docs/guide/" + page + ".md")
 	if err != nil {
 		t.Fatalf("README: %v", err)
 	}
@@ -206,7 +207,7 @@ func readmeParagraph(t *testing.T, readme, marker string) string {
 func TestREADMELayoutNamesEveryCommand(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	root := newRootCmd(&app{}, &out, &errBuf)
-	_, section, ok := strings.Cut(readmeText(t), "\n### Layout\n")
+	_, section, ok := strings.Cut(guideText(t, "development"), "\n### Layout\n")
 	if !ok {
 		t.Fatal(`README has no "### Layout" heading`)
 	}
@@ -228,7 +229,7 @@ func TestREADMELayoutNamesEveryCommand(t *testing.T) {
 // (TestAuditServerRepeatable). The README must not promise them on every
 // --server run, and must list the field as optional (PRD-11).
 func TestREADMEAuditSkippedIsConditional(t *testing.T) {
-	readme := readmeText(t)
+	readme := guideText(t, "audit")
 	if p := readmeParagraph(t, readme, "Optional fields, present only when they apply:"); !strings.Contains(p, "`summary.skipped`") {
 		t.Errorf("optional-fields list omits summary.skipped:\n%s", p)
 	}

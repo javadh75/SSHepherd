@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"github.com/javadh75/SSHepherd/internal/authkeys"
 	"github.com/javadh75/SSHepherd/internal/fleet"
 	"github.com/javadh75/SSHepherd/internal/keyfile"
 )
@@ -123,6 +124,9 @@ func (c *Credentials) Signers(ctx context.Context) ([]ssh.Signer, func(), error)
 // skipping fingerprints already offered (a key file wins).
 func appendAgentSigners(out []ssh.Signer, seen map[string]bool, signers []ssh.Signer) []ssh.Signer {
 	for _, s := range signers {
+		if !usableAgentKey(s.PublicKey(), true) {
+			continue
+		}
 		fp := ssh.FingerprintSHA256(s.PublicKey())
 		if seen[fp] {
 			continue
@@ -133,15 +137,20 @@ func appendAgentSigners(out []ssh.Signer, seen map[string]bool, signers []ssh.Si
 	return out
 }
 
-// isCert reports whether pub is a certificate. Agent keys arrive as
-// *agent.Key whatever their type, so the wire form is re-parsed.
-func isCert(pub ssh.PublicKey) bool {
+// usableAgentKey filters opaque identities before offering them or counting
+// them as held. A genuine OpenSSH agent can sign a plain composite key even
+// though the native SSH library cannot parse that format. Known certificate
+// types can authenticate but cannot prove a surviving authorization line.
+func usableAgentKey(pub ssh.PublicKey, allowCert bool) bool {
+	if pub.Type() == authkeys.HybridKeyType {
+		return authkeys.ValidHybridPublicBlob(pub.Marshal())
+	}
 	parsed, err := ssh.ParsePublicKey(pub.Marshal())
 	if err != nil {
 		return false
 	}
-	_, ok := parsed.(*ssh.Certificate)
-	return ok
+	_, cert := parsed.(*ssh.Certificate)
+	return allowCert || !cert
 }
 
 // Held lists the plain keys of the current union with their sources — the
@@ -174,7 +183,7 @@ func (c *Credentials) Held(ctx context.Context) ([]fleet.HeldKey, error) {
 		return held, nil
 	}
 	for _, k := range keys {
-		if isCert(k) {
+		if !usableAgentKey(k, false) {
 			continue
 		}
 		fp := ssh.FingerprintSHA256(k)

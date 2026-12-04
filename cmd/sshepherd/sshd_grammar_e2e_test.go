@@ -179,7 +179,7 @@ func (d grammarDialer) accepts(t *testing.T) bool {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	dialer := &sshconn.Dialer{KnownHostsPath: d.knownHosts, Creds: &sshconn.Credentials{Files: d.ids}, DialTimeout: 10 * time.Second}
-	conn, err := dialer.Connect(ctx, config.Server{Name: grammarAccount, Host: d.host, Port: d.port, User: grammarAccount})
+	conn, err := dialer.ConnectWith(ctx, config.Server{Name: grammarAccount, Host: d.host, Port: d.port, User: grammarAccount}, sshconn.ConnectOptions{})
 	if err != nil {
 		if fleet.ErrorKindOf(err) == fleet.ErrorKindAuth {
 			return false

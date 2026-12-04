@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -309,6 +310,9 @@ func (r *adoptRun) run(ctx context.Context) error {
 	// Self-check: never emit a manifest our own loader would reject,
 	// nor one that keeps a policy conflict (D29).
 	saved, err := config.Parse(rendered)
+	if errors.Is(err, config.ErrHybridGrantNeedsOptIn) {
+		return fmt.Errorf("adoption would extend a hybrid key grant: %w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("bug: generated manifest fails validation: %w", err)
 	}

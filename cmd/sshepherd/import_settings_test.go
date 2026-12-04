@@ -26,8 +26,8 @@ func settingsFixture(t *testing.T) string {
 		"groups:\n  - {name: web-team, members: [bob]}\n" +
 		"servers:\n" +
 		"  - {name: bastion, host: 10.0.0.9, user: jump, jump_only: true}\n" +
-		"  - {name: db-1, host: 10.0.1.5, user: deploy, via: bastion, tags: [db]}\n" +
-		"  - {name: gitea, host: 10.0.0.2, user: git, authorized_keys_file: /var/lib/gitea/.ssh/authorized_keys, preserve: [{command: '/usr/local/bin/gitea serv key-[0-9]+'}]}\n" +
+		"  - {name: db-1, host: 10.0.1.5, user: deploy, via: bastion, tags: [db], require_hybrid_kex: true}\n" +
+		"  - {name: gitea, host: 10.0.0.2, user: git, manage_hybrid_keys: true, authorized_keys_file: /var/lib/gitea/.ssh/authorized_keys, preserve: [{command: '/usr/local/bin/gitea serv key-[0-9]+'}]}\n" +
 		"access:\n" +
 		"  - {user: alice, servers: [gitea]}\n" +
 		"  - {group: web-team, servers: [\"@db\"]}\n"
@@ -62,6 +62,8 @@ func TestSettingLossesCompare(t *testing.T) {
 		"via: routes":                                {"db-1 via bastion"},
 		"jump_only: true servers":                    {"bastion"},
 		"preserve: rules on servers":                 {"gitea"},
+		"require_hybrid_kex: true servers":           {"db-1"},
+		"manage_hybrid_keys: true servers":           {"gitea"},
 	}
 	missing := map[string][]string{
 		"operator: true users":  {"ops"},
@@ -72,6 +74,8 @@ func TestSettingLossesCompare(t *testing.T) {
 		"via: routes":                                {"db-1 via bastion [not in this import]"},
 		"jump_only: true servers":                    {"bastion [not in this import]"},
 		"preserve: rules on servers":                 {"gitea [not in this import]"},
+		"require_hybrid_kex: true servers":           {"db-1 [not in this import]"},
+		"manage_hybrid_keys: true servers":           {"gitea [not in this import]"},
 	}
 	changed := "users:\n" +
 		"  - {name: ops, keys: [" + qk(t, 1) + "]}\n" +
@@ -111,7 +115,7 @@ func TestSettingLossesCompare(t *testing.T) {
 			}
 		})
 	}
-	if order := []string{"operator: true users", "protected: true users", "groups:", "authorized_keys_file: overrides on servers", "tags: on servers", "via: routes", "jump_only: true servers", "preserve: rules on servers"}; !slices.EqualFunc(settingLosses, order, func(l settingLoss, w string) bool { return l.what == w }) {
+	if order := []string{"operator: true users", "protected: true users", "groups:", "authorized_keys_file: overrides on servers", "tags: on servers", "via: routes", "jump_only: true servers", "manage_hybrid_keys: true servers", "preserve: rules on servers", "require_hybrid_kex: true servers"}; !slices.EqualFunc(settingLosses, order, func(l settingLoss, w string) bool { return l.what == w }) {
 		t.Errorf("settingLosses order differs from manifest order %v (gap 3)", order)
 	}
 }
@@ -160,7 +164,9 @@ func wantSettingLines(m string) []string {
 		m + " holds tags: on servers (db-1) that this fresh import drops: @tag grants no longer reach them; keep them with --merge " + h,
 		m + " holds via: routes (db-1 via bastion) that this fresh import does not reproduce: where they stay, they would be dialed another way; keep them with --merge " + h,
 		m + " holds jump_only: true servers (bastion [not in this import]) that this fresh import does not mark: where they stay, apply would manage their authorized_keys; keep them with --merge " + h,
+		m + " holds manage_hybrid_keys: true servers (gitea) that this fresh import does not mark: where they stay, hybrid authorization keys would block managed writes; keep them with --merge " + h,
 		m + " holds preserve: rules on servers (gitea) that this fresh import drops: where they stay, apply would remove the lines they keep; keep them with --merge " + h,
+		m + " holds require_hybrid_kex: true servers (db-1) that this fresh import does not mark: where they stay, their routes could use classical key exchange; keep them with --merge " + h,
 	}
 }
 
@@ -228,8 +234,8 @@ func TestImportForceWarnsSettingsLost(t *testing.T) {
 			t.Fatalf("exit %d\n%s", code, errBuf.String())
 		}
 		got := settingLines(errBuf.String())
-		if len(got) != 7 || strings.Contains(errBuf.String(), "via: routes") || !strings.Contains(errBuf.String(), "jump_only: true servers (bastion)") {
-			t.Errorf("want seven lines, no via: line, the jump_only: line still there:\n%s", errBuf.String())
+		if len(got) != len(wantSettingLines(m))-1 || strings.Contains(errBuf.String(), "via: routes") || !strings.Contains(errBuf.String(), "jump_only: true servers (bastion)") {
+			t.Errorf("want all settings except the via: line, the jump_only: line still there:\n%s", errBuf.String())
 		}
 	})
 	plainFile := "users:\n  - {name: bob, keys: [" + qk(t, 3) + "]}\nservers:\n  - {name: gitea, host: 10.0.0.2, user: git}\naccess:\n  - {user: bob, servers: [gitea]}\n"
@@ -265,6 +271,14 @@ func TestImportForceWarnsSettingsLost(t *testing.T) {
 			}
 			if got := settingLines(errBuf.String()); len(got) != 0 {
 				t.Errorf("warned:\n%s", strings.Join(got, "\n"))
+			}
+			if tt.name == "--merge keeps every setting" {
+				saved := parseManifest(t, fileString(t, m))
+				db, _ := saved.ServerNamed("db-1")
+				gitea, _ := saved.ServerNamed("gitea")
+				if !db.RequireHybridKEX || !gitea.ManageHybridKeys {
+					t.Error("import --merge lost a hybrid key policy")
+				}
 			}
 			if tt.wantCode != 0 && fileString(t, m) != tt.file {
 				t.Error("a refused run changed FILE")

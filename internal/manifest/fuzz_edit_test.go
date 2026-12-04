@@ -16,6 +16,7 @@ import (
 // fingerprint is never owned by anyone in the output. pick selects the
 // edit and its target: even → RemoveKey, odd → RemoveUser.
 func FuzzManifestEdit(f *testing.F) {
+	f.Add(`users: [{name: ops, keys: ["`+testkeys.HybridLine()+`"]}]`, uint8(0))
 	f.Add(editFixture(f), uint8(0))
 	f.Add(editFixture(f), uint8(1))
 	f.Add(editFixture(f), uint8(4))
@@ -51,7 +52,7 @@ access:
 		var keys []ownedKey
 		for _, u := range cfg.Users {
 			for _, line := range u.Keys {
-				k, err := authkeys.ParseLine(line)
+				k, err := authkeys.ParseManagedLine(line)
 				if err != nil || k == nil {
 					t.Fatalf("validated key line %q does not parse: %v", line, err)
 				}

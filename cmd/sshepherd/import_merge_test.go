@@ -520,3 +520,53 @@ func TestImportMergeInPlaceAnySpelling(t *testing.T) {
 		})
 	}
 }
+
+func TestImportHybridIdentity(t *testing.T) {
+	home := hermeticHome(t)
+	fixture, err := os.ReadFile("../../internal/testkeys/testdata/openssh-10.6-hybrid.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(home, "hybrid.pub")
+	if err := os.WriteFile(keyPath, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := writeSSHConfig(t, "Host alias\n  HostName web.example.org\n  User deploy\n  IdentityFile "+keyPath+"\n")
+	const name = "ssh-mldsa44-ed25519"
+	var out, stderr bytes.Buffer
+	if code := run([]string{"import", src}, &out, &stderr); code != 0 || strings.Contains(out.String(), name) || !strings.Contains(stderr.String(), "manage_hybrid_keys") {
+		t.Fatalf("fresh import exit %d: %s\n%s", code, &out, &stderr)
+	}
+	for _, enabled := range []bool{true, false} {
+		original := "users: []\nservers:\n  - {name: web, host: web.example.org, user: deploy"
+		if enabled {
+			original += ", manage_hybrid_keys: true"
+		}
+		original += "}\naccess: []\n"
+		destination := writeConfig(t, original)
+		out.Reset()
+		stderr.Reset()
+		code := run([]string{"import", "--merge", destination, "-o", destination, "--force", src}, &out, &stderr)
+		got, err := os.ReadFile(destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !enabled {
+			if code == 0 || string(got) != original || !strings.Contains(stderr.String(), "manage_hybrid_keys") {
+				t.Fatalf("unmarked merge exit %d: %s\n%s", code, got, &stderr)
+			}
+			continue
+		}
+		if code != 0 {
+			t.Fatalf("opted-in merge exit %d: %s", code, &stderr)
+		}
+		cfg, err := config.Parse(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := cfg.DesiredFor("web")
+		if len(keys) != 1 || keys[0].Type != name {
+			t.Fatalf("merged grants for mapped alias: %+v", keys)
+		}
+	}
+}

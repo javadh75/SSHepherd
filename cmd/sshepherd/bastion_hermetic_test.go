@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func bastionFleet(t *testing.T) (hop, target *sshtest.Server, hopKey, targetKey 
 		t.Fatal(err)
 	}
 	hopKey, targetKey = sshtest.Signer(t, sshtest.Key(40)), sshtest.Signer(t, sshtest.Key(41))
-	hop = sshtest.NewServer(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{hopKey}, Authorized: []ssh.PublicKey{pub}, Forward: sshtest.DialForward})
+	hop = sshtest.NewServer(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{hopKey}, Authorized: []ssh.PublicKey{pub}, Forward: sshtest.DialForward, KeyExchanges: []string{ssh.KeyExchangeCurve25519}})
 	target = sshtest.NewServer(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{targetKey}, Authorized: []ssh.PublicKey{pub}, Handle: sshtest.ShellHandler(home)})
 	t.Setenv("SSH_AUTH_SOCK", sshtest.Agent(t, user))
 	cfg = writeConfig(t, fmt.Sprintf(`
@@ -60,6 +61,7 @@ func TestAuditThroughBastionHermetic(t *testing.T) {
 		for _, want := range []string{
 			fmt.Sprintf("bastion (jump@127.0.0.1:%d)  jump only (not audited: nothing reads its authorized_keys)", hop.Port),
 			fmt.Sprintf("web-1 (deploy@127.0.0.1:%d via bastion)", target.Port),
+			"SSH key exchange with bastion: curve25519-sha256 (classical), host key ssh-ed25519\n  SSH key exchange with web-1: mlkem768x25519-sha256 (hybrid), host key ssh-ed25519",
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("report lacks %q:\n%s", want, out.String())
@@ -102,6 +104,20 @@ func TestAuditThroughBastionHermetic(t *testing.T) {
 		}
 		if strings.Contains(out.String(), `"via_failed"`) {
 			t.Errorf("a target's own changed key carries via_failed:\n%s", out.String())
+		}
+		type exchange struct{ Server, Algorithm, Protection string }
+		var report struct {
+			Servers []struct {
+				Name      string
+				Exchanges []exchange `json:"key_exchanges"`
+			}
+		}
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		want := []exchange{{"bastion", ssh.KeyExchangeCurve25519, "classical"}, {"web-1", "", "unknown"}}
+		if len(report.Servers) != 2 || report.Servers[1].Name != "web-1" || !slices.Equal(report.Servers[1].Exchanges, want) {
+			t.Errorf("reported route = %+v, want web-1 with %v", report.Servers, want)
 		}
 	})
 	t.Run("a run that selects no server behind the bastion", func(t *testing.T) {

@@ -169,7 +169,7 @@ func generateManifest(hosts []sshcfg.Host, users []identity.User, routes reconci
 // then marks any key named by --operator-key. Resolve failures are warnings (returned
 // alongside the users); MarkOperators failures are errors, since operator
 // keys are named explicitly on the command line.
-func resolveUsers(hosts []sshcfg.Host, operators []string) ([]identity.User, []string, error) {
+func resolveUsers(hosts []sshcfg.Host, operators []string, merging bool) ([]identity.User, []string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve home for identities: %w", err)
@@ -180,7 +180,7 @@ func resolveUsers(hosts []sshcfg.Host, operators []string) ([]identity.User, []s
 			withUser = append(withUser, h)
 		}
 	}
-	r := identity.Resolver{Home: home, LocalUser: localUsername()}
+	r := identity.Resolver{Home: home, LocalUser: localUsername(), MergeHybridKeys: merging}
 	users, warnings := r.Resolve(withUser)
 	if len(operators) > 0 {
 		users, err = r.MarkOperators(users, operators)
@@ -193,11 +193,11 @@ func resolveUsers(hosts []sshcfg.Host, operators []string) ([]identity.User, []s
 
 // deriveUsers runs identity resolution for the convert pipeline, logging its
 // warnings; nil under --servers-only (identity resolution skipped entirely).
-func deriveUsers(w *importWarnings, serversOnly bool, hosts []sshcfg.Host, operators []string) ([]identity.User, error) {
-	if serversOnly {
+func deriveUsers(w *importWarnings, opts importOpts, hosts []sshcfg.Host) ([]identity.User, error) {
+	if opts.serversOnly {
 		return nil, nil
 	}
-	users, warnings, err := resolveUsers(hosts, operators)
+	users, warnings, err := resolveUsers(hosts, opts.operators, opts.mergePath != "")
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +443,7 @@ func (r *importRun) run(args []string) error {
 	r.log.Info("parsed " + src + ": " + apply.Plural(parsed, "host", "hosts"))
 	warns.addAll(importWarnSSHConfig, sshWarnings...)
 	hosts = dropUnsafeHosts(warns, hosts)
-	users, err := deriveUsers(warns, r.opts.serversOnly, hosts, r.opts.operators)
+	users, err := deriveUsers(warns, r.opts, hosts)
 	if err != nil {
 		return err
 	}

@@ -153,7 +153,7 @@ func TestProbeForwardsAHungDependentHidesNothing(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := w.probeForwards(ctx, nil, []string{"10.0.1.5:22", "10.0.1.6:22"}); !errors.Is(err, prohibited) {
+	if err := probeForwards(ctx, nil, []string{"10.0.1.5:22", "10.0.1.6:22"}, w.forwardFn()); !errors.Is(err, prohibited) {
 		t.Fatalf("probeForwards = %v, want the later dependent's refusal", err)
 	}
 }
@@ -176,7 +176,7 @@ func TestProbeForwardsReportsTheFirstDependentInOrder(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err := w.probeForwards(ctx, nil, []string{"a:22", "b:22"})
+	err := probeForwards(ctx, nil, []string{"a:22", "b:22"}, w.forwardFn())
 	select {
 	case <-secondDone:
 	default:
@@ -185,7 +185,7 @@ func TestProbeForwardsReportsTheFirstDependentInOrder(t *testing.T) {
 	if !errors.Is(err, first) || errors.Is(err, second) {
 		t.Fatalf("probeForwards = %v, want the first dependent's error alone", err)
 	}
-	if err := w.probeForwards(ctx, nil, nil); err != nil {
+	if err := probeForwards(ctx, nil, nil, w.forwardFn()); err != nil {
 		t.Fatalf("probeForwards with no dependents = %v", err)
 	}
 }
@@ -314,5 +314,73 @@ func TestHeadlessProofOpensNoForwards(t *testing.T) {
 	}
 	if n := int(forwards.Load()); n != len(r.ProbeForward) || len(warnings) != 0 {
 		t.Errorf("forwards = %d, warnings = %q; want only the login check's %d", n, warnings, len(r.ProbeForward))
+	}
+}
+
+func TestReplacementLoginThroughBastion(t *testing.T) {
+	oldSigner := sshtest.Signer(t, sshtest.Key(1))
+	newSigner := sshtest.Signer(t, sshtest.Key(5))
+	hopKey, targetKey := sshtest.Signer(t, sshtest.Key(40)), sshtest.Signer(t, sshtest.Key(41))
+	hop := sshtest.NewServer(t, sshtest.ServerConfig{
+		HostKeys: []ssh.Signer{hopKey}, Authorized: []ssh.PublicKey{oldSigner.PublicKey()}, Forward: sshtest.DialForward,
+	})
+	forward := func(host string, _ uint32) (net.Conn, ssh.RejectionReason) {
+		if host != "allowed.example" {
+			return nil, ssh.ConnectionFailed
+		}
+		a, b := net.Pipe()
+		_ = b.Close()
+		return a, 0
+	}
+	target := sshtest.NewServer(t, sshtest.ServerConfig{
+		HostKeys: []ssh.Signer{targetKey}, Authorized: []ssh.PublicKey{newSigner.PublicKey()}, Handle: sshtest.ShellHandler(t.TempDir()), Forward: forward,
+	})
+	bastion := config.Server{Name: "bastion", Host: hop.Host, Port: hop.Port, User: "jump", JumpOnly: true}
+	srv := config.Server{Name: "target", Host: target.Host, Port: target.Port, User: "deploy", Via: bastion.Name}
+	writer := FleetWriter{Dialer: &sshconn.Dialer{
+		KnownHostsPath: sshtest.KnownHostsFile(t, hop.KnownHostsLine(hopKey.PublicKey()), target.KnownHostsLine(targetKey.PublicKey())),
+		Creds:          &sshconn.Credentials{AgentSock: sshtest.Agent(t, sshtest.Key(1), sshtest.Key(5))},
+		Server:         func(name string) (config.Server, bool) { return bastion, name == bastion.Name },
+	}}
+	fp := ssh.FingerprintSHA256(newSigner.PublicKey())
+	if err := writer.ProveReplacement(t.Context(), srv, fp, []string{"allowed.example:22"}); err != nil {
+		t.Fatal(err)
+	}
+	err := writer.ProveReplacement(t.Context(), srv, fp, []string{"allowed.example:22", "down.example:22"})
+	if err == nil || !strings.Contains(err.Error(), "down.example:22") {
+		t.Errorf("expected an unproven forward: %v", err)
+	}
+	if !slices.Equal(target.Attempts(), []string{fp, fp}) || !slices.Equal(hop.Attempts(), []string{ssh.FingerprintSHA256(oldSigner.PublicKey()), ssh.FingerprintSHA256(oldSigner.PublicKey())}) {
+		t.Errorf("hop and destination credential selection: %v, %v", hop.Attempts(), target.Attempts())
+	}
+}
+
+// An ordinary surviving key still works, but the pre-proven replacement
+// has stopped authenticating by the time of the post-write login check.
+func TestOverlapRestoresIfOnlyOtherSurvivorCanLogIn(t *testing.T) {
+	other := sshtest.Signer(t, sshtest.Key(1)).PublicKey()
+	newKey := sshtest.Signer(t, sshtest.Key(5)).PublicKey()
+	old := sshtest.Signer(t, sshtest.Key(7)).PublicKey()
+	after := string(ssh.MarshalAuthorizedKey(other)) + string(ssh.MarshalAuthorizedKey(newKey))
+	home := probeHome(t, strings.TrimSpace(after+string(ssh.MarshalAuthorizedKey(old))))
+	file := filepath.Join(home, ".ssh", "authorized_keys")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := sshtest.Signer(t, sshtest.Key(40))
+	srv := sshtest.NewServer(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{host}, Authorized: []ssh.PublicKey{other}, Handle: sshtest.ShellHandler(home)})
+	writer := FleetWriter{Dialer: &sshconn.Dialer{KnownHostsPath: sshtest.KnownHostsFile(t, srv.KnownHostsLine(host.PublicKey())),
+		Creds: &sshconn.Credentials{AgentSock: sshtest.Agent(t, sshtest.Key(1), sshtest.Key(5))}}}
+	fp := ssh.FingerprintSHA256(newKey)
+	err = writer.Apply(t.Context(), config.Server{Name: "target", Host: srv.Host, Port: srv.Port, User: "deploy"}, Request{
+		Content: []byte(after), Expect: SnapshotOf(false, before), Survivors: []string{ssh.FingerprintSHA256(other), fp}, Replacement: fp,
+	})
+	var lockout *fleet.LockoutError
+	if !errors.As(err, &lockout) || lockout.Restore != nil {
+		t.Fatalf("want restored lockout, got %v", err)
+	}
+	if got, readErr := os.ReadFile(file); readErr != nil || string(got) != string(before) {
+		t.Fatalf("old credential not restored: %v", readErr)
 	}
 }

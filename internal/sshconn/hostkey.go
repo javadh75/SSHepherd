@@ -111,7 +111,7 @@ func consoleFingerprintCmd(presented ssh.PublicKey) string {
 	name := "*"
 	if presented != nil {
 		if t := keyscanType(presented.Type()); t != presented.Type() {
-			name = t
+			name = strings.ReplaceAll(t, "-", "_")
 		}
 	}
 	return "ssh-keygen -lf /etc/ssh/ssh_host_" + name + "_key.pub"
@@ -205,6 +205,8 @@ func localWord(s string) string {
 // keyscanType maps a key type to ssh-keyscan's -t vocabulary.
 func keyscanType(keyType string) string {
 	switch {
+	case keyType == "ssh-mldsa44-ed25519":
+		return "mldsa44-ed25519"
 	case keyType == ssh.KeyAlgoED25519:
 		return "ed25519"
 	case strings.HasPrefix(keyType, "ecdsa-"):

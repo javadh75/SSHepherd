@@ -1044,3 +1044,28 @@ func TestBuildCarriesReportFacts(t *testing.T) {
 		t.Errorf("web-2 kind = %q (present %v), want an issue with no kind", got, ok)
 	}
 }
+
+func TestHybridAdoptionUsesServerPolicy(t *testing.T) {
+	const fingerprint = "SHA256:PwdCORll4fc1VZuqA0RN3k0MLS16G7vc0KffRBzIiHw"
+	line := testkeys.HybridLine()
+	// The first line has an option sshd ignores; select the second copy.
+	content := []byte("not-an-option " + line + "\nrestrict " + line + "\n")
+	reader := &fakeReader{byName: map[string]fleet.ReadResult{
+		"managed": {Content: content}, "inventory": {Content: content},
+	}}
+	y := "servers: [{name: managed, host: a, user: u, manage_hybrid_keys: true}, {name: inventory, host: b, user: u}]"
+	cfg := parseConfig(t, y)
+	p := Build(cfg, runAudit(t, cfg, reader))
+	if len(p.NewUsers) != 1 || len(p.Issues) != 2 {
+		t.Fatalf("expected one adopted key and two inventory-only entries; got %+v", p)
+	}
+	u := p.NewUsers[0]
+	if u.Fingerprint != fingerprint || u.Line != "restrict "+line || !slices.Equal(u.FoundOn, []string{"managed"}) || p.Issues[0].Server != "inventory" || p.Issues[1].Server != "inventory" {
+		t.Fatalf("hybrid adoption lost grant, options, or issue attribution: %+v", p)
+	}
+	cfg = parseConfig(t, y+"\nrevoked: [{date: 2026-12-04, fingerprint: "+fingerprint+"}]")
+	revoked := Build(cfg, runAudit(t, cfg, reader))
+	if len(revoked.NewUsers) != 0 || len(revoked.Warnings) != 1 || revoked.Warnings[0].Kind != WarnRevokedKeySkipped || revoked.Warnings[0].Fingerprint != fingerprint {
+		t.Errorf("revoked hybrid key was eligible for adoption: %+v", revoked)
+	}
+}

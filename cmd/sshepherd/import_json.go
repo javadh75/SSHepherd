@@ -129,7 +129,7 @@ func newImportUser(name, line string, operator bool, servers []string) importUse
 		servers = []string{}
 	}
 	u := importUserJSON{Name: name, Operator: operator, Servers: servers}
-	if k, err := authkeys.ParseLine(line); err == nil && k != nil {
+	if k, err := authkeys.ParseManagedLine(line); err == nil && k != nil {
 		u.Fingerprint, u.Type = k.Fingerprint, k.Type
 	}
 	return u

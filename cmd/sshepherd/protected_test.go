@@ -255,7 +255,7 @@ func TestRotateKeepOldProtectedFinishHint(t *testing.T) {
 		"--config", cfg, "--known-hosts", kh}, &out, &errBuf); code != 0 {
 		t.Fatalf("exit = %d\n%s\n%s", code, out.String(), errBuf.String())
 	}
-	if !strings.Contains(out.String(), "--operator\n") {
+	if !strings.Contains(out.String(), "--operator -- ci\n") {
 		t.Errorf("the finish hint lacks --operator:\n%s", out.String())
 	}
 }

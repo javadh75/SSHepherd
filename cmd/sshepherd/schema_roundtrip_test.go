@@ -28,7 +28,7 @@ func samples(t *testing.T) map[string]map[string]any {
 		// proves entryNode writes no empty field beside each (DeepEqual
 		// cannot: comment: "" loads as unset).
 		"Server": {
-			"Name": "web-1", "Description": "d", "Host": "10.0.0.1", "Port": 2222, "User": "deploy", "AuthorizedKeysFile": "/etc/ssh/keys/deploy", "Tags": []string{"prod", "web"}, "Via": "web-2", "JumpOnly": false,
+			"Name": "web-1", "Description": "d", "Host": "10.0.0.1", "Port": 2222, "User": "deploy", "AuthorizedKeysFile": "/etc/ssh/keys/deploy", "Tags": []string{"prod", "web"}, "Via": "web-2", "JumpOnly": false, "RequireHybridKEX": true, "ManageHybridKeys": true,
 			"Preserve": []config.PreserveRule{{Command: "/usr/local/bin/gitea --config=/etc/gitea/app.ini serv key-[0-9]+"}, {Comment: "google-ssh .*"}},
 		},
 		// Group is "": fill sets every field, and a user plus a group would

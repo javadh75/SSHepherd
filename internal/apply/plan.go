@@ -6,6 +6,7 @@
 package apply
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -107,10 +108,11 @@ func (n Normalize) Any() bool {
 
 // ServerPlan is the computed plan for one server.
 type ServerPlan struct {
-	Server  config.Server
-	Class   Class
-	Err     error  // unreachable detail
-	Refusal string // refused detail
+	Server              config.Server
+	Class               Class
+	VerifiedReplacement string // fresh replacement-only login succeeded before retirement
+	Err                 error  // unreachable detail
+	Refusal             string // refused detail
 	// WeakRefused marks a refusal by a weak-key conflict alone. It never
 	// withholds an edit's save (OP4): an unrelated edit and the weak key's
 	// own remediation save, and the push is refused at this server.
@@ -210,6 +212,9 @@ func BuildWith(cfg *config.Config, results []audit.ServerResult, held []fleet.He
 		if err != nil {
 			return nil, err
 		}
+		if opts.Replacement != "" {
+			checkInstalledReplacement(&p, r, opts.Replacement)
+		}
 		plans = append(plans, p)
 	}
 	return plans, nil
@@ -229,6 +234,17 @@ func theLines(n int) string {
 	return "the lines"
 }
 
+// parseRefusal names a recognized hybrid key before suggesting repairs for
+// malformed lines: a valid key can be unsupported by this build.
+func parseRefusal(errs []authkeys.ParseError, fallback string) string {
+	for _, pe := range errs {
+		if errors.Is(pe.Err, authkeys.ErrUnsupportedHybridKey) {
+			return fmt.Sprintf("line %d declares unsupported key type %s — file preserved", pe.Line, authkeys.HybridKeyType)
+		}
+	}
+	return fallback
+}
+
 // planNoGrants classifies a server whose desired set is empty. Apply never
 // wipes a server, so nothing is ever written here — converged when nothing
 // (parseable or not) is installed, authorized_keys2 included; refused
@@ -240,9 +256,9 @@ func planNoGrants(p ServerPlan, r audit.ServerResult) ServerPlan {
 		p.Refusal = fmt.Sprintf("%s installed but manifest grants none — refusing to wipe",
 			Plural(len(r.Diff.Unauthorized), "key", "keys"))
 		if n := len(r.ParseErrs); n > 0 {
-			p.Refusal = fmt.Sprintf(
+			p.Refusal = parseRefusal(r.ParseErrs, fmt.Sprintf(
 				"%s and %s installed but manifest grants none — refusing to wipe",
-				Plural(len(r.Diff.Unauthorized), "key", "keys"), Plural(n, "unparseable line", "unparseable lines"))
+				Plural(len(r.Diff.Unauthorized), "key", "keys"), Plural(n, "unparseable line", "unparseable lines")))
 		}
 	case r.AuthorizedKeys2:
 		// sshd still accepts keys from authorized_keys2, so this is not
@@ -302,9 +318,9 @@ func planOne(cfg *config.Config, r audit.ServerResult, held []fleet.HeldKey, opt
 	// authorized_keys_file.
 	if n := len(r.ParseErrs); n > 0 {
 		p.Class = ClassRefused
-		p.Refusal = fmt.Sprintf(
+		p.Refusal = parseRefusal(r.ParseErrs, fmt.Sprintf(
 			"%s — refusing to rewrite a file that could not be fully read (fix %s or correct authorized_keys_file)",
-			Plural(n, "unparseable line", "unparseable lines"), theLines(n))
+			Plural(n, "unparseable line", "unparseable lines"), theLines(n)))
 		return p, nil
 	}
 	return planWrite(cfg, p, r, entries, held, opts)
@@ -370,7 +386,7 @@ func planWrite(cfg *config.Config, p ServerPlan, r audit.ServerResult, entries [
 	}
 	p.Note, p.Warning, p.AgentOnly = v.Note, v.Warning, v.AgentOnly
 	p.ProtectedRemovals = protectedRemovals(cfg, r.Server.Name, p.Remove)
-	p.ProbeForward = probeForwardFor(cfg, r.Server.Name)
+	p.ProbeForward = ForwardProbeAddresses(cfg, r.Server.Name)
 	p.Class = ClassChange
 	return p, nil
 }
@@ -522,7 +538,7 @@ func nonKeyLines(r audit.ServerResult) (n int, emptySection, newSection bool) {
 // its lines stays. Content re-parses cleanly here (parse errors were
 // refused earlier).
 func duplicateLines(r audit.ServerResult) (n int, optionsDiffer bool) {
-	keys, _ := authkeys.ParseFile(r.Content)
+	keys, _ := authkeys.ParseFileForServer(r.Content, r.Server.ManageHybridKeys)
 	first := make(map[string]authkeys.Key, len(keys))
 	for _, k := range keys {
 		if r.IsExternal(k.Fingerprint) {
@@ -556,7 +572,7 @@ func matchedOrderDiffers(r audit.ServerResult, entries []authkeys.RenderEntry) b
 			want = append(want, e.Key.Fingerprint)
 		}
 	}
-	actualKeys, _ := authkeys.ParseFile(r.Content)
+	actualKeys, _ := authkeys.ParseFileForServer(r.Content, r.Server.ManageHybridKeys)
 	seen := make(map[string]bool, len(actualKeys))
 	var got []string
 	for _, k := range actualKeys {
@@ -718,10 +734,10 @@ func forwardsAll(opts []string, deps []config.Server) bool {
 	return true
 }
 
-// probeForwardFor is where the bastion's post-write probe forwards: every
+// ForwardProbeAddresses lists where the bastion's post-write probe forwards: every
 // dependent, as the bastion will be asked for it, in manifest order; nil
 // when nothing goes through the server.
-func probeForwardFor(cfg *config.Config, server string) []string {
+func ForwardProbeAddresses(cfg *config.Config, server string) []string {
 	var addrs []string
 	for _, d := range cfg.Dependents(server) {
 		addrs = append(addrs, net.JoinHostPort(d.Host, strconv.Itoa(d.Port)))
@@ -872,4 +888,25 @@ func needsHuman(p ServerPlan) bool {
 		return fleet.HostKeyAlert(fleet.ErrorKindOf(p.OutcomeErr)) && fleet.FailedHopOf(p.OutcomeErr) == ""
 	}
 	return false
+}
+
+// checkInstalledReplacement ensures the proven key has one unambiguous
+// authorization line under precisely the restrictions that will survive.
+func checkInstalledReplacement(p *ServerPlan, r audit.ServerResult, fingerprint string) {
+	if p.Class != ClassChange && p.Class != ClassConverged {
+		return
+	}
+	if r.AuthorizedKeys2 {
+		p.Class = ClassRefused
+		p.Refusal = "cannot prove the replacement independently of authorized_keys2 before retiring the old key"
+		return
+	}
+	current := r.Lines[fingerprint]
+	for _, k := range p.Desired {
+		if k.Fingerprint == fingerprint && len(current) == 1 && slices.Equal(k.Options, current[0].Options) && !authkeys.CertOnly(k.Options) {
+			return
+		}
+	}
+	p.Class = ClassRefused
+	p.Refusal = "replacement key must already be installed once with its intended login options; apply the overlap first"
 }

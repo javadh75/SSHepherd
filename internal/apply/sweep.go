@@ -18,10 +18,11 @@ type SweepReport struct {
 // SweepHit is a revoked key still installed on Server, in File
 // ("authorized_keys" or "authorized_keys2"); User is the tombstone's label.
 type SweepHit struct {
-	Server      string `json:"server"`
-	Fingerprint string `json:"fingerprint"`
-	User        string `json:"user,omitempty"`
-	File        string `json:"file"`
+	InventoryOnly bool   `json:"inventory_only,omitempty"` // the file was read in inventory-only mode
+	Server        string `json:"server"`
+	Fingerprint   string `json:"fingerprint"`
+	User          string `json:"user,omitempty"`
+	File          string `json:"file"`
 }
 
 // SweepUnprovable is a server read whose removal the sweep cannot prove.

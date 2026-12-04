@@ -135,6 +135,12 @@ func AgentKeys(tb testing.TB, keys ...agent.AddedKey) string {
 			tb.Fatalf("sshtest: keyring add: %v", err)
 		}
 	}
+	return ServeAgent(tb, keyring)
+}
+
+// ServeAgent exposes a test agent over a local socket.
+func ServeAgent(tb testing.TB, backend agent.Agent) string {
+	tb.Helper()
 	sock := filepath.Join(shortDir(tb), "agent.sock")
 	l, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", sock)
 	if err != nil {
@@ -143,7 +149,7 @@ func AgentKeys(tb testing.TB, keys ...agent.AddedKey) string {
 	tr := &tracker{l: l}
 	tb.Cleanup(tr.close)
 	tr.serve(func(c net.Conn) {
-		_ = agent.ServeAgent(keyring, c) // returns on client close (EOF)
+		_ = agent.ServeAgent(backend, c) // returns on client close (EOF)
 		_ = c.Close()
 	})
 	return sock
@@ -228,10 +234,11 @@ func ShellHandler(home string) Handler {
 
 // ServerConfig shapes a test server.
 type ServerConfig struct {
-	HostKeys   []ssh.Signer    // presented host keys (certificate signers included)
-	Authorized []ssh.PublicKey // keys accepted for login; others are refused
-	Handle     Handler         // exec handler; nil exits 0 with no output
-	Stall      bool            // accept TCP but never speak SSH
+	KeyExchanges []string        // nil uses the library defaults
+	HostKeys     []ssh.Signer    // presented host keys (certificate signers included)
+	Authorized   []ssh.PublicKey // keys accepted for login; others are refused
+	Handle       Handler         // exec handler; nil exits 0 with no output
+	Stall        bool            // accept TCP but never speak SSH
 
 	// SilentSessions completes the handshake and login but never answers a
 	// session channel open (no confirmation, no rejection), so the client's
@@ -306,6 +313,7 @@ func NewServer(tb testing.TB, cfg ServerConfig) *Server {
 	tb.Cleanup(tr.close)
 
 	sc := &ssh.ServerConfig{
+		Config: ssh.Config{KeyExchanges: cfg.KeyExchanges},
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) { // #nosec G408 -- test server: the attempt log only observes; the verdict depends on the key and, with AuthorizedKeysFile set, on that file's current lines and the client address (from=)
 			fp := ssh.FingerprintSHA256(key)
 			s.mu.Lock()

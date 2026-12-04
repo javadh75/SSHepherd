@@ -246,7 +246,7 @@ func userKeyTombstones(cfg *config.Config, name string) []config.Tombstone {
 func userFingerprints(u config.User) []string {
 	fps := make([]string, 0, len(u.Keys))
 	for _, line := range u.Keys {
-		if k, err := authkeys.ParseLine(line); err == nil && k != nil {
+		if k, err := authkeys.ParseManagedLine(line); err == nil && k != nil {
 			fps = append(fps, k.Fingerprint)
 		}
 	}

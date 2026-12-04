@@ -2,10 +2,9 @@ package authkeys
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"strings"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // ManagedHeader is the legacy first line of every rendered file — the
@@ -33,7 +32,7 @@ type RenderEntry struct {
 // surfaced as an error rather than a dropped line (a silently missing key
 // is a lockout hazard).
 func RenderLine(e RenderEntry) (string, error) {
-	k, pub, err := parseLine(e.Key.Raw)
+	k, pub, err := parseLine(e.Key.Raw, true)
 	if err == nil && k == nil {
 		err = errNoKey
 	}
@@ -45,7 +44,9 @@ func RenderLine(e RenderEntry) (string, error) {
 		b.WriteString(strings.Join(e.Key.Options, ","))
 		b.WriteByte(' ')
 	}
-	b.WriteString(strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(pub)), "\n"))
+	b.WriteString(pub.Type())
+	b.WriteByte(' ')
+	b.WriteString(base64.StdEncoding.EncodeToString(pub.Marshal()))
 	if e.Comment != "" {
 		b.WriteByte(' ')
 		b.WriteString(e.Comment)

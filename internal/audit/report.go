@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -190,10 +191,12 @@ func renderServer(w io.Writer, cfg *config.Config, r ServerResult, pal palette, 
 			code = codeBoldRed
 		}
 		fmt.Fprintf(w, "%s  %s %s\n", head, pal.paint(code, tag), oneLine(r.Err))
+		renderKeyExchanges(w, r.KeyExchanges)
 		hints.Write(w, r.Err) // plain text: no new SGR, color-stripped == plain holds
 		return
 	}
 	fmt.Fprintln(w, head)
+	renderKeyExchanges(w, r.KeyExchanges)
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, k := range r.Diff.OK {
@@ -233,9 +236,7 @@ func renderServer(w io.Writer, cfg *config.Config, r ServerResult, pal palette, 
 	externalRows(tw, r, pal)
 	_ = tw.Flush()
 
-	for _, pe := range r.ParseErrs {
-		fmt.Fprintf(w, "  ⚠ line %d: unparseable entry\n", pe.Line)
-	}
+	renderParseErrors(w, cfg, r.ParseErrs, pal)
 	for _, d := range r.Duplicates {
 		fmt.Fprintf(w, "  ⚠ duplicate entry: %s %s appears on %d lines — sshd tries each line, so the least restricted copy wins\n",
 			label(cfg, d.Key), d.Key.Fingerprint, d.Count)
@@ -253,6 +254,44 @@ func renderServer(w io.Writer, cfg *config.Config, r ServerResult, pal palette, 
 	}
 
 	countsLine(w, r)
+}
+
+func renderParseErrors(w io.Writer, cfg *config.Config, parseErrs []authkeys.ParseError, pal palette) {
+	for _, pe := range parseErrs {
+		if errors.Is(pe.Err, authkeys.ErrUnsupportedHybridKey) {
+			fp := pe.HybridFingerprint()
+			tombstone, revoked := inventoryTombstone(cfg, fp)
+			mark := "⚠"
+			if revoked {
+				mark = pal.paint(codeBoldRed, "‼")
+			}
+			fmt.Fprintf(w, "  %s line %d: unsupported key type %s", mark, pe.Line, authkeys.HybridKeyType)
+			if fp != "" {
+				fmt.Fprintf(w, " (%s)", fp)
+			}
+			if revoked {
+				fmt.Fprintf(w, " %s (%s: revoked key)", revokedLabel(tombstone), pal.paint(codeBoldRed, "CRITICAL"))
+			}
+			fmt.Fprintln(w, " — apply preserves this file by refusing to rewrite it")
+			continue
+		}
+		fmt.Fprintf(w, "  ⚠ line %d: unparseable entry\n", pe.Line)
+	}
+}
+
+func renderKeyExchanges(w io.Writer, exchanges []fleet.KeyExchange) {
+	for _, exchange := range exchanges {
+		if exchange.Algorithm == "" {
+			fmt.Fprintf(w, "  SSH key exchange with %s: unknown\n", headText(exchange.Server))
+			continue
+		}
+		fmt.Fprintf(w, "  SSH key exchange with %s: %s (%s)",
+			headText(exchange.Server), headText(exchange.Algorithm), headText(exchange.Protection))
+		if exchange.HostKeyAlgorithm != "" {
+			fmt.Fprintf(w, ", host key %s", headText(exchange.HostKeyAlgorithm))
+		}
+		fmt.Fprintln(w)
+	}
 }
 
 // externalRows lists each line a preserve: rule keeps (spec S6): not drift,
@@ -588,11 +627,7 @@ func criticalReasons(cfg *config.Config, r ServerResult) []string {
 			found[tierReason(u, reasonCannotLogIn, reasonProtectedCannotLogIn)] = true
 		}
 	}
-	for _, k := range r.Diff.Unauthorized {
-		if _, revoked := cfg.Revoked(k.Fingerprint); revoked {
-			found[reasonRevokedKey] = true
-		}
-	}
+	found[reasonRevokedKey] = r.revokedCount(cfg) > 0
 	var out []string
 	for reason, on := range found {
 		if on {
@@ -683,15 +718,41 @@ type tallyCounts struct {
 	jumpOnly                                int // jump_only servers, listed and never read
 }
 
+// inventoryTombstone ignores unrecognized and malformed declarations which
+// have no verified fingerprint and can never match a key revocation.
+func inventoryTombstone(cfg *config.Config, fingerprint string) (config.Tombstone, bool) {
+	if fingerprint == "" {
+		return config.Tombstone{}, false
+	}
+	return cfg.Revoked(fingerprint)
+}
+
+// revokedCount counts distinct installed tombstoned keys on this server.
+// Inventory-only lines remain parse errors so apply still preserves the file.
+func (r ServerResult) revokedCount(cfg *config.Config) int {
+	if r.Err != nil || len(cfg.Tombstones) == 0 {
+		return 0
+	}
+	seen := make(map[string]bool)
+	for _, k := range r.Diff.Unauthorized {
+		if _, revoked := cfg.Revoked(k.Fingerprint); revoked {
+			seen[k.Fingerprint] = true
+		}
+	}
+	for _, pe := range r.ParseErrs {
+		fp := pe.HybridFingerprint()
+		if _, revoked := inventoryTombstone(cfg, fp); revoked {
+			seen[fp] = true
+		}
+	}
+	return len(seen)
+}
+
 func tallyResults(cfg *config.Config, results []ServerResult) tallyCounts {
 	var c tallyCounts
 	alerted := map[string]bool{}
 	for _, r := range results {
-		for _, k := range r.Diff.Unauthorized {
-			if _, revoked := cfg.Revoked(k.Fingerprint); revoked && r.Err == nil {
-				c.revokedKeys++
-			}
-		}
+		c.revokedKeys += r.revokedCount(cfg)
 		switch statusOf(cfg, r) {
 		case statusUnreachable:
 			c.unreachable++

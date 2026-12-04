@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/javadh75/SSHepherd/internal/authkeys"
 )
 
 // KnownHosts is one parsed snapshot of a known_hosts file, loaded once per
@@ -71,17 +73,26 @@ func markedKeys(data []byte, marker string) []ssh.PublicKey {
 // @cert-authority line vouches for. DSA is omitted (x/crypto marks it
 // insecure and OpenSSH no longer ships it).
 var (
-	plainHostKeyAlgos = []string{
+	plainHostKeyAlgos = preferNativeHostKey(authkeys.HybridKeyType, []string{
 		ssh.KeyAlgoED25519,
 		ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
 		ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA,
-	}
-	certHostKeyAlgos = []string{
+	})
+	certHostKeyAlgos = preferNativeHostKey(authkeys.HybridKeyType+"-cert", []string{
 		ssh.CertAlgoED25519v01,
 		ssh.CertAlgoECDSA256v01, ssh.CertAlgoECDSA384v01, ssh.CertAlgoECDSA521v01,
 		ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSAv01,
-	}
+	})
 )
+
+// The SSH library must be able to verify signatures for an algorithm we offer.
+// Its supported set also reflects the active build's cryptographic restrictions.
+func preferNativeHostKey(algorithm string, others []string) []string {
+	if slices.Contains(ssh.SupportedAlgorithms().HostKeys, algorithm) {
+		return append([]string{algorithm}, others...)
+	}
+	return others
+}
 
 // algosForKeyType maps a recorded key type to the signature algorithms that
 // verify against it: an ssh-rsa key is served as rsa-sha2-512/256 too.

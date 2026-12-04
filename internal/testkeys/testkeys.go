@@ -5,12 +5,19 @@ package testkeys
 import (
 	"crypto/ed25519"
 	"crypto/rsa"
+	_ "embed"
 	"math/big"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 )
+
+//go:embed testdata/openssh-10.6-hybrid.pub
+var hybridFixture string
+
+// HybridLine returns the OpenSSH regression fixture's public authorization line.
+func HybridLine() string { return strings.TrimSpace(hybridFixture) }
 
 // Line returns a valid ssh-ed25519 authorized_keys line derived from seed.
 // Different seeds yield different keys; the same seed always yields the same key.

@@ -172,17 +172,18 @@ func gateRefusal(cfg *config.Config, gated []string) error {
 // editPlan is a resolved, encoded manifest edit (steps 1–3), ready for
 // runEdit (steps 4–8).
 type editPlan struct {
-	target     manifestTarget
-	former     *config.Config // the as-loaded config
-	encoded    []byte         // the one Encode: the plan, Affected and the save all use these bytes
-	edited     *config.Config // config.Parse(encoded)
-	summary    apply.EditSummary
-	formerNote string         // "" (revoked) or "rotated out"
-	removesKey bool           // print the check line after the writes
-	stillHas   string         // "alice still has" — for the nothing-can-land refusal
-	saveNote   string         // the save reminder's tail; "" = serialSaveNote
-	overlap    *overlapFinish // rotate --keep-old: the finish hint to print; nil otherwise
-	noop       bool           // every target was already revoked (D1b/D1c): nothing saved, exit 0
+	target      manifestTarget
+	former      *config.Config // the as-loaded config
+	encoded     []byte         // the one Encode: the plan, Affected and the save all use these bytes
+	edited      *config.Config // config.Parse(encoded)
+	summary     apply.EditSummary
+	replacement string         // exact credential required to retire an overlap
+	formerNote  string         // "" (revoked) or "rotated out"
+	removesKey  bool           // print the check line after the writes
+	stillHas    string         // "alice still has" — for the nothing-can-land refusal
+	saveNote    string         // the save reminder's tail; "" = serialSaveNote
+	overlap     *overlapFinish // rotate --keep-old: the finish hint to print; nil otherwise
+	noop        bool           // every target was already revoked (D1b/D1c): nothing saved, exit 0
 	// already are the key tombstones behind the already-revoked notes:
 	// --sweep looks for them too.
 	already []config.Tombstone
@@ -221,6 +222,7 @@ func (ep *editPlan) acknowledge(cfg *config.Config, targets []string) {
 type overlapFinish struct {
 	user     string // the rotated user
 	oldFP    string // the old key, which the finish revokes
+	newFP    string // the replacement the verified finish must prove
 	operator bool   // the user is protected: the finish needs --operator
 }
 
@@ -248,11 +250,11 @@ func overlapHint(o overlapFinish, h followUp, affected int, noApply bool, notCon
 		lead = fmt.Sprintf("overlap incomplete — %s %s not have the new key yet; push it first (see the apply hint above), then finish with: ",
 			apply.Plural(notConverged, "server", "servers"), pluralWord(notConverged, "does", "do"))
 	}
-	out := lead + cmd + "\n"
-	if o.operator {
-		out += "if the old key is how this machine logs in, run the finish with --identity pointing at the new key's private key, or the lockout guard will refuse it\n"
+	if o.operator && affected > 0 {
+		cmd = h.command("rotate", []string{"--finish-overlap", "--old", hintArg(o.oldFP), "--new", hintArg(o.newFP)}, "--operator", "--", hintArg(o.user))
+		return lead + cmd + "\nload the replacement into your agent or pass its supported private key with --identity for the exact login proof\n"
 	}
-	return out
+	return lead + cmd + "\n"
 }
 
 // encodeEdit is step 3's one Encode; its built-in config.Parse self-check
@@ -284,6 +286,9 @@ func runEdit(cmd *cobra.Command, a *app, stdout io.Writer, f *editFlags, ids ide
 		}
 	}
 	aff := apply.Affected(ep.former, ep.edited)
+	if ep.replacement != "" && len(aff.Servers) == 0 {
+		return errors.New("--finish-overlap has no affected accounts on which to prove the replacement")
+	}
 	ep.summary.Affected = len(aff.Servers)
 	ep.summary.Emptied = emptiedServers(ep.former, aff.Emptied)
 	// Every hint repeats the run's own flags (a --no-apply run sets no
@@ -309,6 +314,7 @@ func runEdit(cmd *cobra.Command, a *app, stdout io.Writer, f *editFlags, ids ide
 		return saveOnly(cmd, log, stdout, f, ids, ep, aff, doc, h)
 	}
 	return runWorkflow(cmd, a, stdout, &f.run, ids, applySpec{
+		replacement:   ep.replacement,
 		cfg:           ep.edited,
 		former:        ep.former,
 		formerNote:    ep.formerNote,
@@ -318,12 +324,7 @@ func runEdit(cmd *cobra.Command, a *app, stdout io.Writer, f *editFlags, ids ide
 		alwaysConfirm: true,
 		bumped:        true,
 		question: func(plans []apply.ServerPlan, toWrite int) (string, error) {
-			if apply.NothingCanLand(plans) {
-				log.Error(fmt.Sprintf("nothing saved — %s access on %s; fix the refusals and re-run, or record the change without touching servers with --no-apply",
-					ep.stillHas, apply.Plural(len(plans), "server", "servers")))
-				return "", workflow.ErrWithheld
-			}
-			return apply.EditPrompt(ep.summary.Operators, ep.summary.Protected, toWrite, len(plans), false), nil
+			return ep.confirmQuestion(log, plans, toWrite)
 		},
 		// The save: after confirmation (and the held-key re-list when a
 		// server will be written), before the first write.
@@ -342,6 +343,19 @@ func runEdit(cmd *cobra.Command, a *app, stdout io.Writer, f *editFlags, ids ide
 		},
 		finish: editFinish(cmd, stdout, log, f, ep, aff, h, ropts, doc),
 	})
+}
+
+func (ep editPlan) confirmQuestion(log *slog.Logger, plans []apply.ServerPlan, toWrite int) (string, error) {
+	if ep.replacement != "" && !allOverlapPlansReady(plans) {
+		log.Error("overlap kept — every affected account must be ready before the old key can be retired")
+		return "", workflow.ErrWithheld
+	}
+	if apply.NothingCanLand(plans) {
+		log.Error(fmt.Sprintf("nothing saved — %s access on %s; fix the refusals and re-run, or record the change without touching servers with --no-apply",
+			ep.stillHas, apply.Plural(len(plans), "server", "servers")))
+		return "", workflow.ErrWithheld
+	}
+	return apply.EditPrompt(ep.summary.Operators, ep.summary.Protected, toWrite, len(plans), false), nil
 }
 
 // editFinish is runEdit's finish seam: the opt-in sweep after a confirmed

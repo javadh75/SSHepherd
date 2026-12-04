@@ -33,6 +33,8 @@ type ServerResult struct {
 	NoUsersGranted bool
 	ParseErrs      []authkeys.ParseError
 	Diff           authkeys.Result
+	// KeyExchanges records the SSH handshakes for this read in route order.
+	KeyExchanges []fleet.KeyExchange
 	// Duplicates lists fingerprints installed on more than one line, in
 	// first-occurrence order. Diff collapses them (first wins), but sshd
 	// keeps scanning after a line whose options refuse a login, so an
@@ -158,6 +160,7 @@ func auditOne(ctx context.Context, cfg *config.Config, reader KeyReader, srv con
 
 	start := time.Now()
 	read, err := reader.ReadAuthorizedKeys(ctx, srv)
+	res.KeyExchanges = read.KeyExchanges
 	if err != nil {
 		// Live telemetry: the report will also show this, but during a slow
 		// fan-out the operator sees which server failed as it happens. A
@@ -180,13 +183,13 @@ func auditOne(ctx context.Context, cfg *config.Config, reader KeyReader, srv con
 		res.HeaderSerial, res.HeaderManaged = authkeys.ParseHeaderOf(read.Content)
 	}
 
-	actual, parseErrs := authkeys.ParseFile(read.Content)
+	actual, parseErrs := authkeys.ParseFileForServer(read.Content, srv.ManageHybridKeys)
 	res.ParseErrs = parseErrs
 	res.Diff = authkeys.Diff(desired, actual)
 	res.Duplicates = duplicatesOf(actual)
 	res.Lines = authkeys.LinesByFingerprint(actual)
 	if len(srv.Preserve) > 0 { // only servers with rules pay for the scan
-		res.External = externalLines(cfg, srv.Name, authkeys.ScanFile(read.Content))
+		res.External = externalLines(cfg, srv.Name, authkeys.ScanFileForServer(read.Content, srv.ManageHybridKeys))
 		res.Diff.Unauthorized, res.Duplicates = withoutExternal(res.Diff.Unauthorized, res.Duplicates, res.External)
 	}
 	log.Debug("audited", "server", srv.Name, "dur", time.Since(start).Round(time.Millisecond))

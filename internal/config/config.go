@@ -64,6 +64,8 @@ type Server struct {
 	// access: cannot name it), and audit and apply list it as "jump only"
 	// without reading or writing its authorized_keys.
 	JumpOnly bool `yaml:"jump_only"`
+	// ManageHybridKeys permits managing OpenSSH hybrid authorization records on this server.
+	ManageHybridKeys bool `yaml:"manage_hybrid_keys,omitempty"`
 	// Preserve keeps another tool's lines in this server's managed file
 	// (spec 2026-11-08 S6, D24): a key line whose command="…" value or
 	// comment fully matches a rule survives apply, listed by audit as
@@ -71,6 +73,9 @@ type Server struct {
 	// server name, never stored here: checkRoundTrip compares Server with
 	// reflect.DeepEqual.
 	Preserve []PreserveRule `yaml:"preserve"`
+	// RequireHybridKEX requires hybrid SSH key exchange on this connection and
+	// every bastion connection used to reach it. Unset uses the client defaults.
+	RequireHybridKEX bool `yaml:"require_hybrid_kex,omitempty"`
 }
 
 // Group names a set of users for access: entries (spec 2026-11-08 S3b). An
@@ -204,7 +209,29 @@ func (c *Config) validate() error {
 	errs = append(errs, c.validateAccess()...)
 	errs = append(errs, c.validateRevoked()...)
 	c.blockTombstoned() // needs both validateAccess's grants and validateRevoked's ignored set
+	errs = append(errs, c.validateHybridGrants()...)
 	return errors.Join(errs...)
+}
+
+// ErrHybridGrantNeedsOptIn identifies an edit that would install a hybrid key
+// on a server where management is disabled.
+var ErrHybridGrantNeedsOptIn = errors.New("set manage_hybrid_keys: true on this server or narrow the grant")
+
+// validateHybridGrants checks the same effective grant set as DesiredFor.
+// Operator grants include the whole fleet; a jump-only server has no file.
+func (c *Config) validateHybridGrants() []error {
+	var errs []error
+	for _, u := range c.Users {
+		if !slices.ContainsFunc(c.keysByUser[u.Name], func(k authkeys.Key) bool { return k.Type == authkeys.HybridKeyType }) {
+			continue
+		}
+		for _, s := range c.Servers {
+			if !s.JumpOnly && !s.ManageHybridKeys && (c.FleetWide(u.Name) || slices.Contains(c.grants[s.Name], u.Name)) {
+				errs = append(errs, fmt.Errorf("server %q grants a hybrid key owned by %q: %w", s.Name, u.Name, ErrHybridGrantNeedsOptIn))
+			}
+		}
+	}
+	return errs
 }
 
 func (c *Config) validateUsers() []error {
@@ -281,7 +308,7 @@ func parseUserKey(u User, i int, line string) (*authkeys.Key, error) {
 	if strings.ContainsAny(line, "\r\n") {
 		return nil, fmt.Errorf("user %q key %d: contains a line break", u.Name, i+1)
 	}
-	k, err := authkeys.ParseLine(line)
+	k, err := authkeys.ParseManagedLine(line)
 	if err != nil {
 		return nil, fmt.Errorf("user %q key %d (%q): %w", u.Name, i+1, line, err)
 	}
@@ -411,6 +438,9 @@ func validateServerFields(s *Server) []error {
 	}
 	if s.Port < 1 || s.Port > 65535 {
 		errs = append(errs, fmt.Errorf("server %q: port %d out of range", s.Name, s.Port))
+	}
+	if s.JumpOnly && s.ManageHybridKeys {
+		errs = append(errs, fmt.Errorf("server %q: jump_only has no managed file; remove manage_hybrid_keys", s.Name))
 	}
 	if s.JumpOnly && s.AuthorizedKeysFile != "" {
 		errs = append(errs, fmt.Errorf("server %q: jump_only has no managed file; remove authorized_keys_file", s.Name))

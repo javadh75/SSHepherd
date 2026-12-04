@@ -32,10 +32,7 @@ type fakeReader struct {
 }
 
 func (f *fakeReader) ReadAuthorizedKeys(_ context.Context, srv config.Server) (fleet.ReadResult, error) {
-	if err, ok := f.errs[srv.Name]; ok {
-		return fleet.ReadResult{}, err
-	}
-	return f.byName[srv.Name], nil
+	return f.byName[srv.Name], f.errs[srv.Name]
 }
 
 // testConfig: alice(key1)->web-1; server orphan has no grants.

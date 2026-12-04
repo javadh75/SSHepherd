@@ -11,6 +11,7 @@
 package identity
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,8 +27,9 @@ import (
 
 // Resolver locates public keys on the machine running import.
 type Resolver struct {
-	Home      string // for ~ / %d expansion and the default-identity scan
-	LocalUser string // for %u expansion and generated user names
+	MergeHybridKeys bool   // allow hybrid identity candidates for reconciliation against an existing manifest
+	Home            string // for ~ / %d expansion and the default-identity scan
+	LocalUser       string // for %u expansion and generated user names
 }
 
 // expand resolves the statically known subset of IdentityFile syntax: a
@@ -115,7 +117,7 @@ func pubPaths(p string) (pubPath, keyPath string) {
 // defaultIdentityNames is OpenSSH's default identity list in its try order
 // (ssh_config(5), IdentityFile), used when a host sets no IdentityFile.
 var defaultIdentityNames = []string{
-	"id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss", "id_dsa",
+	"id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_mldsa44_ed25519", "id_xmss", "id_dsa",
 }
 
 // User is one generated manifest user: a single public key and the host
@@ -202,6 +204,19 @@ func (res *resolution) candidates(h sshcfg.Host) []candidate {
 	return out
 }
 
+// parseIdentity requires a reviewed manifest to establish which destinations
+// permit managing hybrid keys. Fresh imports cannot infer that policy from SSH config.
+func (r Resolver) parseIdentity(line string) (*authkeys.Key, error) {
+	if r.MergeHybridKeys {
+		return authkeys.ParseManagedLine(line) //nolint:wrapcheck // the caller identifies the source file and preserves the parse diagnostic
+	}
+	key, err := authkeys.ParseLine(line)
+	if errors.Is(err, authkeys.ErrUnsupportedHybridKey) {
+		return nil, fmt.Errorf("%w during a fresh import: set manage_hybrid_keys on the intended servers and import with --merge", err)
+	}
+	return key, err //nolint:wrapcheck // the caller identifies the source file
+}
+
 // grant reads the candidate's .pub, creating or reusing its user (keys are
 // deduplicated by fingerprint), and grants alias. Returns false when the key
 // could not be resolved.
@@ -222,7 +237,7 @@ func (res *resolution) grant(c candidate, alias string) bool {
 		res.warnf("identity %s: %s contains a line break, skipped", c.source, pubPath)
 		return false
 	}
-	k, err := authkeys.ParseLine(line)
+	k, err := res.r.parseIdentity(line)
 	if err != nil || k == nil {
 		res.failed[c.path] = true
 		if err != nil {
@@ -299,7 +314,7 @@ func (r Resolver) MarkOperators(users []User, paths []string) ([]User, error) {
 	byFP := make(map[string]int, len(users))
 	taken := make(map[string]bool, len(users))
 	for i, u := range users {
-		k, err := authkeys.ParseLine(u.Key)
+		k, err := r.parseIdentity(u.Key)
 		if err != nil {
 			return nil, fmt.Errorf("user %q: invalid key line (bug: Resolve validated it): %w", u.Name, err)
 		}
@@ -324,7 +339,7 @@ func (r Resolver) MarkOperators(users []User, paths []string) ([]User, error) {
 		if strings.ContainsAny(line, "\r\n") {
 			return nil, fmt.Errorf("operator key %q: %s contains a line break", raw, pubPath)
 		}
-		k, err := authkeys.ParseLine(line)
+		k, err := r.parseIdentity(line)
 		if err != nil {
 			return nil, fmt.Errorf("operator key %q: %s is not a valid public key: %w", raw, pubPath, err)
 		}

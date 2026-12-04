@@ -61,7 +61,7 @@ func CheckCredentials(ctx context.Context, creds *sshconn.Credentials, needHeld 
 		return err
 	}
 	if len(held) == 0 {
-		return errors.New("the keys you hold (identity files + agent) are all certificates — certificates never count toward apply's self-lockout guard, so no write could be proven safe (ssh-add a plain key, or pass --identity PATH)")
+		return errors.New("the keys you hold (identity files + agent) are all certificates or unsupported key types — apply needs a supported plain key to prove a write safe (load one with ssh-add, or pass --identity PATH)")
 	}
 	return nil
 }
@@ -137,7 +137,12 @@ func (c *Client) log() *slog.Logger {
 // handshake errors can embed server-supplied text (disconnect messages,
 // algorithm names), which must never reach an operator's terminal raw.
 func (c *Client) ReadAuthorizedKeys(ctx context.Context, srv config.Server) (fleet.ReadResult, error) {
-	res, err := c.readAuthorizedKeys(ctx, srv)
+	conn, exchanges, err := c.getDialer().ConnectObserved(ctx, srv)
+	var res fleet.ReadResult
+	if err == nil {
+		res, err = c.readAuthorizedKeys(ctx, srv, conn)
+	}
+	res.KeyExchanges = exchanges
 	if err != nil {
 		return res, sshconn.SanitizedError{Err: err}
 	}
@@ -162,7 +167,7 @@ func (c *Client) getDialer() *sshconn.Dialer {
 	return c.dialer
 }
 
-// readAuthorizedKeys connects through sshconn.Dialer and reads the server's
+// readAuthorizedKeys uses the authenticated connection to read the server's
 // authorized_keys — srv.AuthorizedKeysFile when set, ~/.ssh/authorized_keys
 // otherwise — via a one-shot session. A second short session on the same
 // connection runs the posture probe (sshconn.PostureCmdFor), for every read:
@@ -171,19 +176,15 @@ func (c *Client) getDialer() *sshconn.Dialer {
 // default one or an equivalent spelling of it. A failed or malformed probe
 // fails the read (fail-closed: a server cannot look clean by hiding its
 // posture). Deadline semantics live
-// in Connect: the ctx deadline (or the derived 3×DialTimeout floor) bounds
+// in the dialer: the ctx deadline (or the derived 3×DialTimeout floor) bounds
 // the whole exchange, not just the dial; ctx cancellation ends it at once.
 // Exec's own watcher only closes its session, which waits for the peer's
 // reply; a read has nothing to finish, so a watcher closes the whole
 // connection and its hop the moment ctx ends, and a peer that stopped
 // answering cannot hold an interrupt until the socket deadline (F011). The
 // write path keeps its detached ctx: a started write must finish.
-func (c *Client) readAuthorizedKeys(ctx context.Context, srv config.Server) (fleet.ReadResult, error) {
+func (c *Client) readAuthorizedKeys(ctx context.Context, srv config.Server, conn *sshconn.Conn) (fleet.ReadResult, error) {
 	var zero fleet.ReadResult
-	conn, err := c.getDialer().Connect(ctx, srv)
-	if err != nil {
-		return zero, err
-	}
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()

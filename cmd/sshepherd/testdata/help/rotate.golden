@@ -7,6 +7,10 @@ fingerprint, a public-key line, or a .pub path; --new is a public-key
 line or a .pub path. Rotating the key you log in with? Pass the new
 private key with --identity, so the lockout guard and the post-write
 login probe can use it. Protected users need --operator (the flag is kept).
+The default swap uses the normal surviving-key login check. To prove the exact
+replacement before retirement, install both keys with --keep-old, then use
+--finish-overlap with the replacement credential available. That mode
+also accepts the already-declared replacement fingerprint for --new.
 Saves and confirms like revoke.
 
 Exit codes:
@@ -37,7 +41,7 @@ Examples:
   # Replace a key in place
   sshepherd rotate alice --old ~/.ssh/alice_old.pub --new ~/.ssh/alice_new.pub
 
-  # Overlap old and new while clients switch, finish later with revoke --key
+  # Overlap old and new while clients switch, finish a verified operator rotation with --finish-overlap
   sshepherd rotate deploy --old ~/.ssh/deploy_old.pub --new ~/.ssh/deploy_2027.pub --keep-old
 
   # Headless rotation of the key this machine logs in with
@@ -46,12 +50,13 @@ Examples:
 Flags:
       --config string                   path to the manifest (default "sshepherd.yaml")
       --dry-run                         plan and report only; never write
+      --finish-overlap                  retire an overlapped old key only after fresh logins with the replacement alone on every affected server (also verified during --dry-run)
   -h, --help                            help for rotate
       --identity PATH                   private key PATH to authenticate with, in addition to ssh-agent (repeatable; ~/ expands from $HOME)
       --identity-passphrase PATH=FILE   PATH=FILE: passphrase file for one --identity key (repeatable; split at the first =)
       --identity-passphrase-file FILE   FILE holding the default passphrase for any encrypted --identity key
       --json                            emit the plan and outcome as machine-readable JSON on stdout (needs --dry-run or --yes)
-      --keep-old                        add the new key alongside the old one instead of replacing it (overlap; the new key keeps the old line's options, expiry-time included); finish later with 'sshepherd revoke --key OLD'
+      --keep-old                        add the new key alongside the old one instead of replacing it (overlap; the new key keeps the old line's options, expiry-time included); finish operator rotation with --finish-overlap
       --known-hosts string              path to known_hosts (strict host-key checking) (default "~/.ssh/known_hosts")
       --new KEY                         the KEY to rotate in: a public-key line or a .pub file path
       --no-apply                        edit and save the manifest after confirmation; contact no server

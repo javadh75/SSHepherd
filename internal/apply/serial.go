@@ -43,6 +43,8 @@ type SerialPlan struct {
 
 // BuildOptions tunes BuildWith.
 type BuildOptions struct {
+	Replacement string // --finish-overlap requires its existing authorized line to match the future grant
+
 	// Bumped: this run saves a higher serial: (revoke, rotate) and every
 	// planned server is in its bump scope (the affected set), so a server
 	// whose keys already match and whose header is older gets a

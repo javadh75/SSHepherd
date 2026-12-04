@@ -140,11 +140,12 @@ type jsonEmptied struct {
 }
 
 type jsonServer struct {
-	Name               string `json:"name"`
-	Host               string `json:"host"`
-	Port               int    `json:"port"`
-	User               string `json:"user"`
-	AuthorizedKeysFile string `json:"authorized_keys_file,omitempty"`
+	VerifiedReplacement string `json:"verified_replacement,omitempty"`
+	Name                string `json:"name"`
+	Host                string `json:"host"`
+	Port                int    `json:"port"`
+	User                string `json:"user"`
+	AuthorizedKeysFile  string `json:"authorized_keys_file,omitempty"`
 	// Via is additive-optional (schema stays 1): the bastion the manifest
 	// reaches this server through. Omitted for a direct server.
 	Via       string  `json:"via,omitempty"`
@@ -427,13 +428,14 @@ func keptFor(p ServerPlan) int {
 // never null) so consumers read the same shape on every class.
 func jsonServerFor(cfg *config.Config, p ServerPlan, opts JSONOptions) jsonServer {
 	s := jsonServer{
-		Name:               p.Server.Name,
-		Host:               p.Server.Host,
-		Port:               p.Server.Port,
-		User:               p.Server.User,
-		AuthorizedKeysFile: p.Server.AuthorizedKeysFile,
-		Via:                p.Server.Via,
-		Class:              string(p.Class),
+		VerifiedReplacement: p.VerifiedReplacement,
+		Name:                p.Server.Name,
+		Host:                p.Server.Host,
+		Port:                p.Server.Port,
+		User:                p.Server.User,
+		AuthorizedKeysFile:  p.Server.AuthorizedKeysFile,
+		Via:                 p.Server.Via,
+		Class:               string(p.Class),
 		Changes: jsonChanges{
 			Add:     []jsonKey{},
 			Remove:  []jsonKey{},

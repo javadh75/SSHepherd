@@ -61,6 +61,7 @@ type Dialer struct {
 
 // ConnectOptions tunes one connection's key offering.
 type ConnectOptions struct {
+	observe func(fleet.KeyExchange) // per-read callback, inherited by bastion handshakes
 	// Prefer lists the granted fingerprints, in offer order; nil falls back
 	// to Dialer.PreferKeys(srv).
 	Prefer []string
@@ -169,11 +170,6 @@ func (c *Conn) setDeadline(t time.Time) {
 	}
 }
 
-// Connect is ConnectWith with default options (Dialer.PreferKeys ordering).
-func (d *Dialer) Connect(ctx context.Context, srv config.Server) (*Conn, error) {
-	return d.ConnectWith(ctx, srv, ConnectOptions{})
-}
-
 // ConnectWith dials srv and completes a public-key handshake under strict
 // known_hosts verification (no TOFU), offering the Credentials' signers
 // (key files, then agent), with host-key algorithms ordered from what
@@ -242,7 +238,7 @@ func (d *Dialer) ConnectWith(ctx context.Context, srv config.Server, opts Connec
 
 	log.Debug("dialing", "server", srv.Name, "addr", addr, "via", srv.Via)
 	dialStart := time.Now()
-	conn, hop, err := d.dialTarget(ctx, srv, addr)
+	conn, hop, err := d.dialTarget(ctx, srv, addr, opts.observe)
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +254,7 @@ func (d *Dialer) ConnectWith(ctx context.Context, srv config.Server, opts Connec
 
 	banner := &bannerWatch{Conn: conn} // a drop before the banner gets PenaltyHint (G016)
 	sshConn, chans, reqs, err := ssh.NewClientConn(banner, addr, &ssh.ClientConfig{
+		Config:            keyExchangeConfig(srv.RequireHybridKEX),
 		User:              srv.User,
 		Auth:              []ssh.AuthMethod{auth},
 		HostKeyCallback:   cb,
@@ -266,7 +263,10 @@ func (d *Dialer) ConnectWith(ctx context.Context, srv config.Server, opts Connec
 	if err != nil {
 		_ = conn.Close()
 		hop.closeQuiet()
-		return nil, dialFacts{user: srv.User, addr: addr, hk: hk, rec: rec, asked: len(opts.Only), missing: missing, offer: offer, banner: banner}.failure(ctx, err)
+		return nil, dialFacts{user: srv.User, addr: addr, hk: hk, rec: rec, asked: len(opts.Only), missing: missing, offer: offer, banner: banner}.failure(ctx, keyExchangeError(srv.RequireHybridKEX, err))
+	}
+	if opts.observe != nil {
+		opts.observe(negotiatedKeyExchange(srv.Name, sshConn))
 	}
 	if !stopCancel() {
 		// ctx ended exactly as the handshake completed: the socket is closed.
@@ -390,7 +390,7 @@ func dialErr(addr string, err error) error {
 // connection per target, never pooled: the hop's socket carries this
 // target's deadline). hop is nil for a direct dial. A via the Dialer cannot
 // resolve fails closed: srv is never dialed directly.
-func (d *Dialer) dialTarget(ctx context.Context, srv config.Server, addr string) (net.Conn, *Conn, error) {
+func (d *Dialer) dialTarget(ctx context.Context, srv config.Server, addr string, observe func(fleet.KeyExchange)) (net.Conn, *Conn, error) {
 	if srv.Via == "" {
 		dialer := net.Dialer{Timeout: d.DialTimeout}
 		conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -403,7 +403,11 @@ func (d *Dialer) dialTarget(ctx context.Context, srv config.Server, addr string)
 	if !ok {
 		return nil, nil, classify(fleet.ErrorKindDial, fmt.Errorf("%s: via %q is not a server this run knows — refusing to dial %s directly", srv.Name, srv.Via, addr))
 	}
-	hop, err := d.ConnectWith(ctx, hopSrv, ConnectOptions{}) // never Only or Prefer: the hop offers as any connection to it does
+	// Require hybrid KEX on every enclosing connection. Mutate only the
+	// per-dial copy: other routes to this bastion retain their own policy.
+	hopSrv.RequireHybridKEX = hopSrv.RequireHybridKEX || srv.RequireHybridKEX
+	// Hop authentication always uses its own offer order.
+	hop, err := d.ConnectWith(ctx, hopSrv, ConnectOptions{observe: observe})
 	if err != nil {
 		return nil, nil, viaFailure(hopSrv.Name, err)
 	}

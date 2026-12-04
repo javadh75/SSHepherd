@@ -115,13 +115,8 @@ func classifySweep(results []audit.ServerResult, tombs []config.Tombstone) apply
 			rep.Unreachable = append(rep.Unreachable, r.Server.Name)
 			continue
 		}
-		if len(r.ParseErrs) > 0 {
+		if sweepFile(&rep, r.Server.Name, "authorized_keys", r.Diff.Unauthorized, r.ParseErrs, label) {
 			rep.Unprovable = append(rep.Unprovable, apply.SweepUnprovable{Server: r.Server.Name, Reason: sweepUnparsed})
-		}
-		for _, k := range r.Diff.Unauthorized {
-			if user, ok := label[k.Fingerprint]; ok {
-				rep.StillInstalled = append(rep.StillInstalled, apply.SweepHit{Server: r.Server.Name, Fingerprint: k.Fingerprint, User: user, File: "authorized_keys"})
-			}
 		}
 		rep = keys2Hits(rep, r, label)
 	}
@@ -133,27 +128,47 @@ func keys2Hits(rep apply.SweepReport, r audit.ServerResult, label map[string]str
 	if !r.AuthorizedKeys2 {
 		return rep
 	}
-	keys, perrs := authkeys.ParseFile(r.Keys2)
-	if r.Keys2Err != nil || r.Keys2 == nil || len(perrs) > 0 {
+	if r.Keys2Err != nil || r.Keys2 == nil {
 		rep.Unprovable = append(rep.Unprovable, apply.SweepUnprovable{Server: r.Server.Name, Reason: "authorized_keys2 unreadable"})
 		return rep
 	}
-	seen := map[string]bool{}
-	for _, k := range keys {
-		if user, ok := label[k.Fingerprint]; ok && !seen[k.Fingerprint] {
-			seen[k.Fingerprint] = true
-			rep.StillInstalled = append(rep.StillInstalled, apply.SweepHit{Server: r.Server.Name, Fingerprint: k.Fingerprint, User: user, File: "authorized_keys2"})
-		}
+	keys, perrs := authkeys.ParseFileForServer(r.Keys2, r.Server.ManageHybridKeys)
+	if sweepFile(&rep, r.Server.Name, "authorized_keys2", keys, perrs, label) {
+		rep.Unprovable = append(rep.Unprovable, apply.SweepUnprovable{Server: r.Server.Name, Reason: "authorized_keys2 unreadable"})
 	}
 	return rep
+}
+
+// sweepFile records each positively identified tombstone once. It also
+// returns whether unreadable entries leave other removals unproven.
+func sweepFile(rep *apply.SweepReport, server, file string, keys []authkeys.Key, errs []authkeys.ParseError, label map[string]string) bool {
+	seen := map[string]bool{}
+	record := func(fp string, inventoryOnly bool) bool {
+		user, revoked := label[fp]
+		if revoked && !seen[fp] {
+			seen[fp] = true
+			rep.StillInstalled = append(rep.StillInstalled, apply.SweepHit{Server: server, Fingerprint: fp, User: user, File: file, InventoryOnly: inventoryOnly})
+		}
+		return revoked
+	}
+	for _, k := range keys {
+		record(k.Fingerprint, false)
+	}
+	var unresolved bool
+	for _, pe := range errs {
+		if fp := pe.HybridFingerprint(); fp == "" || !record(fp, true) {
+			unresolved = true
+		}
+	}
+	return unresolved
 }
 
 // sweepGroup is one revoked key in one file, with the servers holding it:
 // fixable by apply, or by hand (the manifest grants nothing there and apply
 // never empties a server).
 type sweepGroup struct {
-	fp, user, file  string
-	fixable, byHand []string
+	fp, user, file          string
+	fixable, byHand, hybrid []string
 }
 
 func groupHits(rep apply.SweepReport, cfg *config.Config) []*sweepGroup {
@@ -167,9 +182,12 @@ func groupHits(rep apply.SweepReport, cfg *config.Config) []*sweepGroup {
 			idx[key] = g
 			groups = append(groups, g)
 		}
-		if len(cfg.DesiredFor(hit.Server)) == 0 {
+		switch {
+		case hit.InventoryOnly && hit.File == "authorized_keys":
+			g.hybrid = append(g.hybrid, hit.Server)
+		case len(cfg.DesiredFor(hit.Server)) == 0:
 			g.byHand = append(g.byHand, hit.Server)
-		} else {
+		default:
 			g.fixable = append(g.fixable, hit.Server)
 		}
 	}
@@ -188,6 +206,9 @@ func renderSweep(w io.Writer, rep apply.SweepReport, cfg *config.Config, h follo
 		who := strings.TrimSpace(g.user + " " + g.fp)
 		if len(g.fixable) > 0 {
 			fmt.Fprintf(w, "%s: %s on %s — run '%s'\n", head, who, strings.Join(g.fixable, ", "), applyHint(h, g.fixable))
+		}
+		if len(g.hybrid) > 0 {
+			fmt.Fprintf(w, "%s: %s on %s — review the key manually; apply preserves unsupported hybrid entries\n", head, who, strings.Join(g.hybrid, ", "))
 		}
 		if len(g.byHand) > 0 {
 			fmt.Fprintf(w, "%s: %s on %s — remove it by hand or grant another user there first\n", head, who, strings.Join(g.byHand, ", "))

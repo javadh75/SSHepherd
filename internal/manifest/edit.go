@@ -101,7 +101,7 @@ func (f *File) findKey(fp string) (user, keys *yaml.Node, idx int, err error) {
 				if k.Kind != yaml.ScalarNode {
 					continue
 				}
-				parsed, perr := authkeys.ParseLine(k.Value)
+				parsed, perr := authkeys.ParseManagedLine(k.Value)
 				if perr == nil && parsed != nil && parsed.Fingerprint == fp {
 					return u, ks, i, nil
 				}

@@ -3,6 +3,7 @@ package sshconn
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/javadh75/SSHepherd/internal/fleet"
 	"github.com/javadh75/SSHepherd/internal/keyfile"
 	"github.com/javadh75/SSHepherd/internal/sshconn/sshtest"
+	"github.com/javadh75/SSHepherd/internal/testkeys"
 )
 
 // deadSock is an agent socket path nothing listens on.
@@ -55,7 +57,7 @@ func TestSignersUnionOrderAndDedup(t *testing.T) {
 	if got := signerFPs(signers); !slices.Equal(got, want) {
 		t.Errorf("Signers = %v, want file keys, then agent keys in raw agent order (certificate included where the agent lists it): %v", got, want)
 	}
-	if !isCert(signers[1].PublicKey()) {
+	if usableAgentKey(signers[1].PublicKey(), false) {
 		t.Error("the agent certificate must still be offered for login")
 	}
 
@@ -172,5 +174,58 @@ func TestSignersAgentOnlyErrorText(t *testing.T) {
 	_, _, err := (&Credentials{AgentSock: deadSock(t)}).Signers(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "connect ssh-agent: ") {
 		t.Fatalf("Signers err = %v, want the connect ssh-agent wording", err)
+	}
+}
+
+// opaqueKeyAgent prefixes the agent's ordinary identities with a listed
+// OpenSSH hybrid key. It still signs with the supported keys in the keyring.
+type opaqueKeyAgent struct {
+	agent.Agent
+	listed []*agent.Key
+}
+
+func (a opaqueKeyAgent) List() ([]*agent.Key, error) {
+	keys, err := a.Agent.List()
+	return append(slices.Clone(a.listed), keys...), err
+}
+
+func TestMixedHybridAgent(t *testing.T) {
+	fields := strings.Fields(testkeys.HybridLine())
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	hybrid := &agent.Key{Format: fields[0], Blob: blob}
+	classical := sshtest.Key(1)
+	unknown := &agent.Key{Blob: ssh.Marshal(struct{ Format string }{Format: "unknown-key"})}
+	unsupportedCert := &agent.Key{Blob: ssh.Marshal(struct{ Format string }{Format: "ssh-mldsa44-ed25519-cert-v01@openssh.com"})}
+	badHybrid := &agent.Key{Format: hybrid.Format, Blob: blob[:len(blob)-1]}
+	backend := opaqueKeyAgent{Agent: agent.NewKeyring(), listed: []*agent.Key{badHybrid, unknown, unsupportedCert, hybrid}}
+	if err := backend.Add(agent.AddedKey{PrivateKey: classical}); err != nil {
+		t.Fatal(err)
+	}
+	creds := &Credentials{AgentSock: sshtest.ServeAgent(t, backend)}
+	fp := sshtest.Fingerprint(t, classical)
+	hybridFP := ssh.FingerprintSHA256(hybrid)
+	held, err := creds.Held(t.Context())
+	if err != nil || !slices.Equal(held, []fleet.HeldKey{{Fingerprint: hybridFP, Source: fleet.SourceAgent}, {Fingerprint: fp, Source: fleet.SourceAgent}}) {
+		t.Fatalf("mixed agent Held = %v, %v", held, err)
+	}
+	signers, release, err := creds.Signers(t.Context())
+	defer release()
+	if err != nil || !slices.Equal(signerFPs(signers), []string{hybridFP, fp}) {
+		t.Fatalf("mixed agent signers = %v, %v", signerFPs(signers), err)
+	}
+	host := sshtest.Signer(t, sshtest.Key(40))
+	f := newFixture(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{host}, Authorized: []ssh.PublicKey{sshtest.Signer(t, classical).PublicKey()}}, classical)
+	d := f.dialer(sshtest.KnownHostsFile(t, f.srv.KnownHostsLine(host.PublicKey())))
+	d.Creds = creds
+	conn, err := d.ConnectWith(t.Context(), f.cfgSrv, ConnectOptions{Only: []string{fp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if conn.SessionKeyFP() != fp {
+		t.Fatalf("mixed agent authenticated using %q, want %q", conn.SessionKeyFP(), fp)
 	}
 }

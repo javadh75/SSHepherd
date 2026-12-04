@@ -65,7 +65,7 @@ func itCtx(t *testing.T) context.Context {
 // errors or a nonzero exit — the assertion channel for on-server state.
 func remoteOut(t *testing.T, d *sshconn.Dialer, srv config.Server, cmd string) string {
 	t.Helper()
-	conn, err := d.Connect(itCtx(t), srv)
+	conn, err := d.ConnectWith(itCtx(t), srv, sshconn.ConnectOptions{})
 	if err != nil {
 		t.Fatalf("connect %s: %v", srv.User, err)
 	}
@@ -111,7 +111,7 @@ func itSurvivors(t *testing.T) []string {
 // its compare-and-swap snapshot.
 func itSnapshot(t *testing.T, d *sshconn.Dialer, srv config.Server) Snapshot {
 	t.Helper()
-	conn, err := d.Connect(itCtx(t), srv)
+	conn, err := d.ConnectWith(itCtx(t), srv, sshconn.ConnectOptions{})
 	if err != nil {
 		t.Fatalf("connect %s: %v", srv.User, err)
 	}
@@ -698,7 +698,7 @@ func TestIntegrationRefusalCreatesNoDirectory(t *testing.T) {
 func remoteTry(d *sshconn.Dialer, srv config.Server, cmd string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := d.Connect(ctx, srv)
+	conn, err := d.ConnectWith(ctx, srv, sshconn.ConnectOptions{})
 	if err != nil {
 		return "", fmt.Errorf("connect %s: %w", srv.User, err)
 	}

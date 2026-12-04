@@ -397,3 +397,27 @@ func TestRevokeServerSweepAddsNoServers(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepFindsValidatedHybridWithoutOptIn(t *testing.T) {
+	const fp = "SHA256:PwdCORll4fc1VZuqA0RN3k0MLS16G7vc0KffRBzIiHw"
+	content := []byte(testkeys.HybridLine() + "\n" + testkeys.HybridLine() + "\nssh-mldsa44-ed25519 AAAA\n")
+	_, parseErrs := authkeys.ParseFile(content)
+	srv := audit.ServerResult{Server: config.Server{Name: "web"}, ParseErrs: parseErrs, AuthorizedKeys2: true, Keys2: content}
+	rep := classifySweep([]audit.ServerResult{srv}, []config.Tombstone{{Fingerprint: fp, User: "former"}})
+	want := []apply.SweepHit{
+		{Server: "web", File: "authorized_keys", Fingerprint: fp, User: "former", InventoryOnly: true},
+		{Server: "web", File: "authorized_keys2", Fingerprint: fp, User: "former", InventoryOnly: true},
+	}
+	if !slices.Equal(rep.StillInstalled, want) || rep.ExitCode() != 2 || len(rep.Unprovable) != 2 {
+		t.Fatalf("sweep = %+v; want one hit per file and two unproven malformed lines", rep)
+	}
+	var out bytes.Buffer
+	renderSweep(&out, rep, &config.Config{}, followUp{}, 1)
+	if !strings.Contains(out.String(), "apply preserves unsupported hybrid entries") {
+		t.Errorf("sweep remediation: %s", &out)
+	}
+	rep = classifySweep([]audit.ServerResult{srv}, []config.Tombstone{{Fingerprint: fpOf(t, 7)}})
+	if len(rep.StillInstalled) != 0 || rep.ExitCode() != 1 {
+		t.Fatalf("unmatched or malformed declarations must remain unproven: %+v", rep)
+	}
+}

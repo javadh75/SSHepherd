@@ -131,27 +131,64 @@ func (w *FleetWriter) probeOnce(ctx context.Context, srv config.Server, only, fo
 		return stageDial, err
 	}
 	defer func() { _ = probe.Close() }() // errcheck: the verdict is already decided
+	return stageAuthed, w.checkProbeSession(ctx, probe, forward, w.forwardFn())
+}
+
+// ProveReplacement verifies the exact plain credential signed this fresh
+// login. Successful SSH "none" authentication also opens a client, so
+// offering only this key is insufficient without the signature evidence.
+func (w *FleetWriter) ProveReplacement(ctx context.Context, srv config.Server, fingerprint string, forward []string) error {
+	_, err := w.probeExact(ctx, srv, fingerprint, forward, w.dialBound())
+	return err
+}
+
+func (w *FleetWriter) probeExact(ctx context.Context, srv config.Server, fingerprint string, forward []string, bound time.Duration) (probeStage, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	probe, err := w.connectFn()(dialCtx, srv, sshconn.ConnectOptions{Only: []string{fingerprint}, SessionTimeout: probeExecDeadline})
+	if err != nil {
+		return stageDial, err
+	}
+	defer func() { _ = probe.Close() }()
+	if probe.SessionKeyFP() != fingerprint || fingerprint == "" {
+		return stageAuthed, errors.New("the replacement credential did not sign the SSH login")
+	}
+	return stageAuthed, w.checkProbeSession(ctx, probe, forward, requireForward)
+}
+
+func requireForward(ctx context.Context, client *ssh.Client, addr string) error {
+	conn, err := client.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("replacement cannot forward to %s: %w", addr, err)
+	}
+	_ = conn.Close()
+	return nil
+}
+
+type forwardCheck func(context.Context, *ssh.Client, string) error
+
+func (w *FleetWriter) checkProbeSession(ctx context.Context, probe *sshconn.Conn, forward []string, check forwardCheck) error {
 	execCtx, cancelExec := context.WithTimeout(ctx, probeExecDeadline)
 	defer cancelExec()
 	code, stdout, _, err := w.execFn()(execCtx, probe.Client, probeCmd, nil)
 	switch {
 	case err != nil:
-		return stageAuthed, fmt.Errorf("probe command: %w", err)
+		return fmt.Errorf("probe command: %w", err)
 	case code != 0 || stdout.String() != probeOutput:
-		return stageAuthed, fmt.Errorf("probe command did not run as sent (exit %d) — a forced command= on the surviving key?", code)
+		return fmt.Errorf("probe command did not run as sent (exit %d) — a forced command= on the surviving key?", code)
 	}
-	return stageAuthed, w.probeForwards(execCtx, probe.Client, forward)
+	return probeForwards(execCtx, probe.Client, forward, check)
 }
 
 // probeForwards probes every dependent at once, so one the bastion is still
 // connecting to cannot use up the deadline and hide a later prohibited
 // forward. All of them share ctx's one deadline, and the first failure in
 // the given order is the one reported.
-func (w *FleetWriter) probeForwards(ctx context.Context, client *ssh.Client, addrs []string) error {
+func probeForwards(ctx context.Context, client *ssh.Client, addrs []string, check forwardCheck) error {
 	errs := make([]error, len(addrs))
 	var wg sync.WaitGroup
 	for i, addr := range addrs {
-		wg.Go(func() { errs[i] = w.forwardFn()(ctx, client, addr) })
+		wg.Go(func() { errs[i] = check(ctx, client, addr) })
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -197,7 +234,7 @@ func (s *writeSession) avail() time.Duration {
 // probeWithRetries runs the login check. An attempt, the first included,
 // starts only while avail ≥ minProbeDial at the moment it would start,
 // after its wait; a wait that would leave too little is not taken.
-func (s *writeSession) probeWithRetries() probeResult {
+func (s *writeSession) probeWithRetries(exactReplacement bool) probeResult {
 	log := s.w.log()
 	res := probeResult{err: errBudget}
 	for attempt := 0; attempt < res.verdict.maxAttempts(); attempt++ {
@@ -210,7 +247,14 @@ func (s *writeSession) probeWithRetries() probeResult {
 				break
 			}
 		}
-		stage, err := s.w.probeOnce(s.ctx, s.srv, s.req.Survivors, s.req.ProbeForward, min(s.w.dialBound(), s.avail()))
+		bound := min(s.w.dialBound(), s.avail())
+		var stage probeStage
+		var err error
+		if exactReplacement {
+			stage, err = s.w.probeExact(s.ctx, s.srv, s.req.Replacement, s.req.ProbeForward, bound)
+		} else {
+			stage, err = s.w.probeOnce(s.ctx, s.srv, s.req.Survivors, s.req.ProbeForward, bound)
+		}
 		res.attempts, res.err = attempt+1, err
 		if err == nil {
 			return res
@@ -229,7 +273,10 @@ func (s *writeSession) probeWithRetries() probeResult {
 // past authentication keeps the file (*fleet.UnprovenError), because
 // restoring could reinstall a key the manifest removed.
 func (s *writeSession) proveOrRestore(keys2 keys2Move) error {
-	res := s.probeWithRetries()
+	res := s.probeWithRetries(false)
+	if res.err == nil && s.req.Replacement != "" {
+		res = s.probeWithRetries(true)
+	}
 	switch {
 	case res.err == nil:
 		s.w.log().Debug("login probe ok", "server", s.srv.Name, "attempts", res.attempts)

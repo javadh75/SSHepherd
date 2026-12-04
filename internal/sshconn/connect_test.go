@@ -285,15 +285,16 @@ func TestConnectNegotiatesRecordedHostKey(t *testing.T) {
 			strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ca.PublicKey())))
 	}
 	tests := []struct {
-		name     string
-		hostKeys []ssh.Signer
-		khLines  func(f fixture) []string
+		name        string
+		wantHostKey string
+		hostKeys    []ssh.Signer
+		khLines     func(f fixture) []string
 	}{
-		{"ed25519 recorded, ecdsa also served", []ssh.Signer{ecdsaSigner(t), plain},
+		{"ed25519 recorded, ecdsa also served", ssh.KeyAlgoED25519, []ssh.Signer{ecdsaSigner(t), plain},
 			func(f fixture) []string { return []string{f.srv.KnownHostsLine(plain.PublicKey())} }},
-		{"plain key recorded, certificate also served", []ssh.Signer{certSigner, plain},
+		{"plain key recorded, certificate also served", ssh.KeyAlgoED25519, []ssh.Signer{certSigner, plain},
 			func(f fixture) []string { return []string{f.srv.KnownHostsLine(plain.PublicKey())} }},
-		{"only the CA recorded", []ssh.Signer{certSigner},
+		{"only the CA recorded", ssh.CertAlgoED25519v01, []ssh.Signer{certSigner},
 			func(f fixture) []string { return []string{caLine(f)} }},
 	}
 	for _, tt := range tests {
@@ -303,11 +304,14 @@ func TestConnectNegotiatesRecordedHostKey(t *testing.T) {
 				Authorized: []ssh.PublicKey{sshtest.Signer(t, user).PublicKey()},
 			}, user)
 			kh := sshtest.KnownHostsFile(t, tt.khLines(f)...)
-			conn, err := f.dialer(kh).Connect(ctxTimeout(t, 10*time.Second), f.cfgSrv)
+			conn, route, err := f.dialer(kh).ConnectObserved(ctxTimeout(t, 10*time.Second), f.cfgSrv)
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
 			_ = conn.Close()
+			if len(route) != 1 || route[0].HostKeyAlgorithm != tt.wantHostKey {
+				t.Errorf("authenticated host key algorithm = %+v, want %s", route, tt.wantHostKey)
+			}
 		})
 	}
 }
@@ -827,5 +831,28 @@ func TestExecOpenSessionRejectTextIsBounded(t *testing.T) {
 	}
 	if got := kindOf(t, err); got != fleet.ErrorKindRemote {
 		t.Errorf("kind = %q, want remote", got)
+	}
+}
+
+// Connect is ConnectWith with default options (Dialer.PreferKeys ordering).
+func (d *Dialer) Connect(ctx context.Context, srv config.Server) (*Conn, error) {
+	return d.ConnectWith(ctx, srv, ConnectOptions{})
+}
+
+func TestKeyExchangeProtection(t *testing.T) {
+	// A dependency upgrade may add a new exchange before its protection has
+	// been reviewed. Guessing from an algorithm name can mislabel a session.
+	for algorithm, want := range map[string]string{
+		ssh.KeyExchangeMLKEM768X25519:  "hybrid",
+		ssh.KeyExchangeCurve25519:      "classical",
+		"curve25519-sha256@libssh.org": "classical",
+		ssh.KeyExchangeECDHP384:        "classical",
+		ssh.KeyExchangeDH16SHA512:      "classical",
+		"future-mlkem-example":         "unknown",
+		"":                             "unknown",
+	} {
+		if got := keyExchangeProtection(algorithm); got != want {
+			t.Errorf("keyExchangeProtection(%q) = %q, want %q", algorithm, got, want)
+		}
 	}
 }

@@ -5,9 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/javadh75/SSHepherd/internal/authkeys"
 )
 
 // format is a key file's container.
@@ -107,6 +110,8 @@ func classifyOpenSSH(path string, payload []byte) (classification, error) {
 		return classification{}, refuse(path, "malformed embedded public key")
 	}
 	switch {
+	case typed.Type == authkeys.HybridKeyType && !slices.Contains(ssh.SupportedAlgorithms().PublicKeyAuths, typed.Type):
+		return classification{}, fmt.Errorf("%s: this build cannot load a %s private key directly; use ssh-add with an OpenSSH 10.6 or later agent", path, typed.Type)
 	case typed.Type == "ssh-dss":
 		return classification{}, dsaRefusal(path)
 	case strings.HasPrefix(typed.Type, "sk-"):

@@ -115,12 +115,9 @@ func TestUsageErrorsArePlain(t *testing.T) {
 // exit-code footer, every example line parses against the real flag set,
 // and README's Exit codes section carries every footer verbatim.
 func TestHelpExamplesAndExitCodes(t *testing.T) {
-	raw, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := guideText(t, "exit-codes")
 	for _, f := range []string{exitCodesAudit, exitCodesWrite, exitCodesAdopt, exitCodesImport, exitCodesValidate} {
-		if !strings.Contains(string(raw), f) {
+		if !strings.Contains(raw, f) {
 			t.Errorf("README lacks the --help footer:\n%s", f)
 		}
 	}

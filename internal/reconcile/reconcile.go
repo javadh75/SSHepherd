@@ -293,7 +293,7 @@ func (b *builder) known(name string) bool {
 // users reconciles by fingerprint — the name is only a label.
 func (b *builder) users(users []identity.User) error {
 	for _, u := range users {
-		k, err := authkeys.ParseLine(u.Key)
+		k, err := authkeys.ParseManagedLine(u.Key)
 		if err != nil {
 			return fmt.Errorf("user %q: invalid key line (bug: identity resolution validated it): %w", u.Name, err)
 		}

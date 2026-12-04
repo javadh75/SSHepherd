@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -96,8 +97,9 @@ type jsonServer struct {
 	// Posture and CriticalReasons are additive-optional (schema stays 1):
 	// the posture probe's findings, and exactly when status is critical why,
 	// sorted and de-duplicated.
-	Posture         []jsonPosture `json:"posture,omitempty"`
-	CriticalReasons []string      `json:"critical_reasons,omitempty"`
+	Posture         []jsonPosture       `json:"posture,omitempty"`
+	CriticalReasons []string            `json:"critical_reasons,omitempty"`
+	KeyExchanges    []fleet.KeyExchange `json:"key_exchanges,omitempty"`
 }
 
 type jsonPosture struct {
@@ -183,8 +185,12 @@ type jsonCommentDrift struct {
 }
 
 type jsonParseError struct {
-	Line  int    `json:"line"`
-	Error string `json:"error"`
+	Line        int          `json:"line"`
+	Error       string       `json:"error"`
+	Kind        string       `json:"kind,omitempty"`
+	KeyType     string       `json:"key_type,omitempty"`
+	Fingerprint string       `json:"fingerprint,omitempty"`
+	Revoked     *jsonRevoked `json:"revoked,omitempty"`
 }
 
 // JSONOptions tunes the JSON report. Comments is the --comments twin of
@@ -235,6 +241,7 @@ func jsonServerFor(cfg *config.Config, r ServerResult, opts JSONOptions) jsonSer
 		User:               r.Server.User,
 		AuthorizedKeysFile: r.Server.AuthorizedKeysFile,
 		Via:                r.Server.Via,
+		KeyExchanges:       r.KeyExchanges,
 		Status:             string(statusOf(cfg, r)),
 		Keys: jsonKeySets{
 			Present:      []jsonKey{},
@@ -294,7 +301,14 @@ func jsonServerFor(cfg *config.Config, r ServerResult, opts JSONOptions) jsonSer
 	for _, pe := range r.ParseErrs {
 		// pe.Error() is the control-stripped rendering; the line prefix is
 		// redundant with Line but keeps the string self-contained.
-		s.ParseErrors = append(s.ParseErrors, jsonParseError{Line: pe.Line, Error: sanitize.Remote(pe.Error())})
+		entry := jsonParseError{Line: pe.Line, Error: sanitize.Remote(pe.Error())}
+		if errors.Is(pe.Err, authkeys.ErrUnsupportedHybridKey) {
+			entry.Kind = "unsupported_key_type"
+			entry.KeyType = authkeys.HybridKeyType
+			entry.Fingerprint = pe.HybridFingerprint()
+			entry.Revoked = revokedJSON(cfg, entry.Fingerprint)
+		}
+		s.ParseErrors = append(s.ParseErrors, entry)
 	}
 	return s
 }
@@ -368,13 +382,21 @@ func serialFields(s *jsonServer, cfg *config.Config, r ServerResult) {
 	}
 }
 
+func revokedJSON(cfg *config.Config, fingerprint string) *jsonRevoked {
+	t, ok := inventoryTombstone(cfg, fingerprint)
+	if !ok {
+		return nil
+	}
+	return &jsonRevoked{User: sanitize.Remote(t.User), Date: t.Date, Reason: sanitize.Remote(t.Reason)}
+}
+
 // memoryKey marks an unauthorized key the manifest remembers: a key
 // tombstone (revoked, critical) or, for a known owner, an access tombstone
 // on this server (access_revoked, D1d drift). Tombstone text is printed,
 // so it passes sanitize.Remote like every text field (spec §9).
 func memoryKey(jk *jsonKey, cfg *config.Config, server string, k authkeys.Key) {
-	if t, revoked := cfg.Revoked(k.Fingerprint); revoked {
-		jk.Revoked = &jsonRevoked{User: sanitize.Remote(t.User), Date: t.Date, Reason: sanitize.Remote(t.Reason)}
+	jk.Revoked = revokedJSON(cfg, k.Fingerprint)
+	if jk.Revoked != nil {
 		return
 	}
 	if u, ok := cfg.OwnerOf(k.Fingerprint); ok {

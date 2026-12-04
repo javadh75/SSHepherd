@@ -704,3 +704,65 @@ func (p *frozenTCP) pipe(dst, src net.Conn) {
 		}
 	}
 }
+
+func TestRequireHybridKEX(t *testing.T) {
+	classical := sshtest.ServerConfig{KeyExchanges: []string{ssh.KeyExchangeCurve25519}}
+	for _, tc := range []struct {
+		name                           string
+		hop, target                    sshtest.ServerConfig
+		via, requireHop, requireTarget bool
+		failure                        string
+	}{
+		{"direct required hybrid", sshtest.ServerConfig{}, sshtest.ServerConfig{}, false, false, true, ""},
+		{"direct required classical", sshtest.ServerConfig{}, classical, false, false, true, "target"},
+		{"unmarked classical route", classical, classical, true, false, false, ""},
+		{"required target protects hop", classical, sshtest.ServerConfig{}, true, false, true, "bastion"},
+		{"required target refuses classical endpoint", sshtest.ServerConfig{}, classical, true, false, true, "target"},
+		{"required hop protects itself", classical, sshtest.ServerConfig{}, true, true, false, "bastion"},
+		{"required hop allows unmarked classical target", sshtest.ServerConfig{}, classical, true, true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHopFixture(t, tc.hop, tc.target)
+			f.hopSrv.RequireHybridKEX = tc.requireHop
+			f.targetSrv.RequireHybridKEX = tc.requireTarget
+			if !tc.via {
+				f.targetSrv.Via = ""
+			}
+			conn, err := f.dialer().ConnectWith(t.Context(), f.targetSrv, ConnectOptions{})
+			if tc.failure == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = conn.Close()
+				return
+			}
+			if fleet.ErrorKindOf(err) != fleet.ErrorKindHandshake || !strings.Contains(err.Error(), "require_hybrid_kex") {
+				t.Fatalf("expected hybrid-policy handshake failure, got %v", err)
+			}
+			failedHop := fleet.FailedHopOf(err)
+			if (tc.failure == "bastion") != (failedHop == f.hopSrv.Name) || len(f.target.Attempts()) != 0 {
+				t.Errorf("failed hop = %q, target auth attempts = %v", failedHop, f.target.Attempts())
+			}
+			if tc.failure == "bastion" && (len(f.hop.Attempts()) != 0 || len(f.hop.Forwards()) != 0) {
+				t.Error("bastion authenticated or forwarded after refused exchange")
+			}
+		})
+	}
+}
+
+func TestRequireHybridKEXAcrossTwoBastions(t *testing.T) {
+	for _, marked := range []string{"target", "middle bastion"} {
+		t.Run(marked, func(t *testing.T) {
+			f := newChainFixture(t, sshtest.ServerConfig{KeyExchanges: []string{ssh.KeyExchangeCurve25519}})
+			f.targetSrv.RequireHybridKEX = marked == "target"
+			f.hopSrv.RequireHybridKEX = marked == "middle bastion"
+			conn, err := f.dialer().ConnectWith(t.Context(), f.targetSrv, ConnectOptions{Only: []string{sshtest.Fingerprint(t, sshtest.Key(1))}})
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if fleet.FailedHopOf(err) != f.edgeSrv.Name || len(f.edge.Attempts()) != 0 || len(f.hop.Attempts()) != 0 {
+				t.Errorf("outer leg allowed classical KEX: err = %v, attempts = %v / %v", err, f.edge.Attempts(), f.hop.Attempts())
+			}
+		})
+	}
+}

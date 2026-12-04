@@ -5,6 +5,8 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,5 +173,105 @@ func TestRenderLineCanonicalizesSSHDLine(t *testing.T) {
 	got, err := RenderLine(RenderEntry{Key: k, Comment: "carol"})
 	if err != nil || got != "no-pty "+line+" carol" {
 		t.Errorf("RenderLine = %q, %v; want %q", got, err, "no-pty "+line+" carol")
+	}
+}
+
+func TestUnsupportedHybridKeyDeclaration(t *testing.T) {
+	const typ = "ssh-mldsa44-ed25519"
+	valid := testkeys.Line(t, 1)
+	for _, line := range []string{
+		typ + " AAAA",
+		"  restrict,command=\"do a thing\"\t" + typ + " AAAA",
+		typ, "no-pty " + typ, typ + " $$$", typ + " " + valid,
+	} {
+		k, err := ParseLine(line)
+		if k != nil || !errors.Is(err, ErrUnsupportedHybridKey) {
+			t.Errorf("ParseLine(%q) = %v, %v, want unsupported hybrid key", line, k, err)
+		}
+	}
+	for _, line := range []string{
+		"# " + typ, valid + " " + typ, "command=\"prefix " + typ + " suffix\" " + valid,
+		"command=\"broken " + typ + " AAAA", "ssh-ed25519 " + typ + " AAAA",
+		typ + "-cert-v01@openssh.com AAAA", strings.ToUpper(typ) + " AAAA",
+		"garbage\x00 " + typ + " AAAA", "restrict\u00a0" + typ + " AAAA",
+	} {
+		if _, err := ParseLine(line); errors.Is(err, ErrUnsupportedHybridKey) {
+			t.Errorf("misidentified a hybrid key in %q", line)
+		}
+	}
+	file := []byte("# above a hybrid key\n" + typ + " AAAA\n" + valid)
+	keys, errs := ParseFile(file)
+	if len(keys) != 1 || len(errs) != 1 || errs[0].Line != 2 || !errors.Is(errs[0], ErrUnsupportedHybridKey) {
+		t.Fatalf("ParseFile returned %d keys and errors %v", len(keys), errs)
+	}
+	if lines := ScanFile(file); len(lines) != 1 || lines[0].Line != 3 || len(lines[0].Above) != 0 {
+		t.Errorf("ScanFile = %+v, want only the supported key without inherited comments", lines)
+	}
+}
+
+func TestHybridFingerprint(t *testing.T) {
+	type wireKey struct {
+		Name string
+		Key  []byte
+	}
+	wire := wireKey{HybridKeyType, make([]byte, 1344)}
+	encode := base64.StdEncoding.EncodeToString
+	blob := ssh.Marshal(wire)
+	field := encode(blob)
+	badTypeLength := slices.Clone(blob)
+	badTypeLength[3]--
+	const fp = "SHA256:K0exrTXTlrARMpWvW1gwoXm5qjg6raT7wj/FkryWUps"
+	for _, tc := range []struct{ name, field, want string }{
+		{"complete", field, fp},
+		{"sshd field whitespace", splitAt(field, 90, "\r\v\f"), fp},
+		{"attachment after NUL", field + "\x00tail", fp},
+		{"empty", "", ""},
+		{"non base64", "!" + field[1:], ""},
+		{"short blob", encode(blob[:len(blob)-1]), ""},
+		{"short key", encode(ssh.Marshal(wireKey{wire.Name, wire.Key[:1343]})), ""},
+		{"long key", encode(ssh.Marshal(wireKey{wire.Name, make([]byte, 1345)})), ""},
+		{"oversized field", strings.Repeat("A", len(field)*32), ""},
+		{"incorrect type length", encode(badTypeLength), ""},
+		{"padded truncation", field[:len(field)-1] + "=", ""},
+		{"other algorithm same length", encode(ssh.Marshal(wireKey{strings.ToUpper(wire.Name), wire.Key})), ""},
+		{"trailing byte", encode(append(blob, 0)), ""},
+		{"incorrect inner length", encode(append(ssh.Marshal(wireKey{wire.Name, wire.Key[:1343]}), 0)), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := "restrict " + HybridKeyType + " " + tc.field + " comment"
+			keys, errs := ParseFile([]byte(line))
+			if len(keys) != 0 || len(errs) != 1 || !errors.Is(errs[0], ErrUnsupportedHybridKey) {
+				t.Fatalf("expected unsupported hybrid declaration; got %d keys and %v", len(keys), errs)
+			}
+			if got := errs[0].HybridFingerprint(); got != tc.want {
+				t.Errorf("fingerprint = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := (ParseError{Err: errBase64}).HybridFingerprint(); got != "" {
+		t.Errorf("ordinary error produced fingerprint %q", got)
+	}
+}
+
+func TestManagedHybridPublicMaterial(t *testing.T) {
+	fields := strings.Fields(testkeys.HybridLine())
+	line := "restrict,command=\"hello world\" " + fields[0] + " " + splitAt(fields[1], 10, "\v") + " laptop"
+	k, err := ParseManagedLine(line)
+	if err != nil || k == nil || k.Fingerprint != "SHA256:PwdCORll4fc1VZuqA0RN3k0MLS16G7vc0KffRBzIiHw" || k.Type != HybridKeyType || len(k.Options) != 2 || k.Comment != "laptop" {
+		t.Fatalf("managed key = %+v, %v", k, err)
+	}
+	rendered, err := RenderLine(RenderEntry{Key: *k, Comment: "changed"})
+	if err != nil || rendered != "restrict,command=\"hello world\" "+fields[0]+" "+fields[1]+" changed" {
+		t.Errorf("unexpected render: %v", err)
+	}
+	for _, mode := range []bool{false, true} {
+		keys, errs := ParseFileForServer([]byte(line+"\n"+HybridKeyType+" AAAA"), mode)
+		if mode && (len(keys) != 1 || len(errs) != 1) || !mode && (len(keys) != 0 || len(errs) != 2) {
+			t.Errorf("mode %v: %d keys, %d errors", mode, len(keys), len(errs))
+		}
+		scanned := ScanFileForServer([]byte("# managed elsewhere\n"+line), mode)
+		if mode && (len(scanned) != 1 || len(scanned[0].Above) != 1) || !mode && len(scanned) != 0 {
+			t.Errorf("mode %v: %d scanned lines", mode, len(scanned))
+		}
 	}
 }

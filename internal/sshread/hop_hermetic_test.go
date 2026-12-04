@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/javadh75/SSHepherd/internal/config"
+	"github.com/javadh75/SSHepherd/internal/fleet"
 	"github.com/javadh75/SSHepherd/internal/sshconn"
 	"github.com/javadh75/SSHepherd/internal/sshconn/sshtest"
 )
@@ -34,7 +35,7 @@ func TestReadThroughHop(t *testing.T) {
 		t.Fatal(err)
 	}
 	hopKey, targetKey := sshtest.Signer(t, sshtest.Key(40)), sshtest.Signer(t, sshtest.Key(41))
-	hop := sshtest.NewServer(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{hopKey}, Authorized: []ssh.PublicKey{user.PublicKey()}, Forward: sshtest.DialForward})
+	hop := sshtest.NewServer(t, sshtest.ServerConfig{KeyExchanges: []string{ssh.KeyExchangeCurve25519}, HostKeys: []ssh.Signer{hopKey}, Authorized: []ssh.PublicKey{user.PublicKey()}, Forward: sshtest.DialForward})
 	target := sshtest.NewServer(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{targetKey}, Authorized: []ssh.PublicKey{user.PublicKey()}, Handle: sshtest.ShellHandler(home)})
 	bastion := config.Server{Name: "bastion", Host: hop.Host, Port: hop.Port, User: "jump", JumpOnly: true}
 	c := &Client{
@@ -47,7 +48,8 @@ func TestReadThroughHop(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	res, err := c.ReadAuthorizedKeys(ctx, config.Server{Name: "web-1", Host: target.Host, Port: target.Port, User: "deploy", Via: "bastion"})
+	srv := config.Server{Name: "web-1", Host: target.Host, Port: target.Port, User: "deploy", Via: "bastion"}
+	res, err := c.ReadAuthorizedKeys(ctx, srv)
 	if err != nil {
 		t.Fatalf("ReadAuthorizedKeys: %v", err)
 	}
@@ -56,5 +58,35 @@ func TestReadThroughHop(t *testing.T) {
 	}
 	if !slices.Equal(hop.Forwards(), []string{target.Addr()}) || len(hop.Commands()) != 0 {
 		t.Errorf("bastion forwards %v and ran %q; want one forward and no command", hop.Forwards(), hop.Commands())
+	}
+
+	want := []fleet.KeyExchange{
+		{Server: "bastion", Algorithm: ssh.KeyExchangeCurve25519, Protection: "classical", HostKeyAlgorithm: "ssh-ed25519"},
+		{Server: "web-1", Algorithm: ssh.KeyExchangeMLKEM768X25519, Protection: "hybrid", HostKeyAlgorithm: "ssh-ed25519"},
+	}
+	if !slices.Equal(res.KeyExchanges, want) {
+		t.Errorf("mixed route = %+v, want %+v", res.KeyExchanges, want)
+	}
+
+	// An untrusted target still leaves the authenticated bastion observable.
+	c = &Client{
+		KnownHostsPath: sshtest.KnownHostsFile(t, hop.KnownHostsLine(hopKey.PublicKey()), target.KnownHostsLine(hopKey.PublicKey())),
+		Server:         c.Server, Creds: c.Creds, DialTimeout: c.DialTimeout,
+	}
+	res, err = c.ReadAuthorizedKeys(ctx, srv)
+	want[1] = fleet.KeyExchange{Server: srv.Name, Protection: "unknown"}
+	if fleet.ErrorKindOf(err) != fleet.ErrorKindHostKeyChanged || !slices.Equal(res.KeyExchanges, want) {
+		t.Errorf("untrusted target = %+v, %v; want %+v and a trust failure", res.KeyExchanges, err, want)
+	}
+
+	// If the bastion itself cannot be verified, neither leg has authenticated.
+	c = &Client{
+		KnownHostsPath: sshtest.KnownHostsFile(t, hop.KnownHostsLine(targetKey.PublicKey())),
+		Server:         c.Server, Creds: c.Creds, DialTimeout: c.DialTimeout,
+	}
+	res, err = c.ReadAuthorizedKeys(ctx, srv)
+	want[0] = fleet.KeyExchange{Server: bastion.Name, Protection: "unknown"}
+	if fleet.ErrorKindOf(err) != fleet.ErrorKindHostKeyChanged || !slices.Equal(res.KeyExchanges, want) {
+		t.Errorf("untrusted bastion = %+v, %v; want %+v and a trust failure", res.KeyExchanges, err, want)
 	}
 }

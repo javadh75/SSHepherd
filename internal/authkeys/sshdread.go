@@ -23,6 +23,12 @@ const fieldSeparators = " \t"
 // the key field: C isspace, less the field separators.
 const keyFieldSpace = "\n\v\f\r"
 
+// HybridKeyType is OpenSSH's ML-DSA-44/Ed25519 authorization key type.
+const HybridKeyType = "ssh-mldsa44-ed25519"
+
+// ErrUnsupportedHybridKey identifies a hybrid declaration in inventory-only mode.
+var ErrUnsupportedHybridKey = errors.New("management of " + HybridKeyType + " authorization keys is disabled")
+
 var (
 	errNoKey        = errors.New("no key found")
 	errOpenQuote    = errors.New("unterminated quote in the options")
@@ -34,7 +40,7 @@ var (
 // sshdLine is one authorized_keys line as sshd reads it.
 type sshdLine struct {
 	options []string // split at commas outside quotes, empty items dropped
-	pub     ssh.PublicKey
+	pub     publicMaterial
 	comment string // what follows the key field, untrimmed
 }
 
@@ -50,17 +56,22 @@ func cString(s string) string {
 // the line's start, else an options field, then a key. The error is the
 // attempt whose type token named a key type (the more useful one), else the
 // second attempt's.
-func readLine(s string) (sshdLine, error) {
+func readLine(s string, manageHybrid bool) (sshdLine, error) {
 	cp := strings.TrimLeft(s, fieldSeparators)
-	pub, comment, err := readKey(cp)
+	pub, comment, err := readKey(cp, manageHybrid)
 	if err == nil {
 		return sshdLine{pub: pub, comment: comment}, nil
+	}
+	// A declared hybrid type is never an options field, even if a second
+	// key follows it on a malformed line.
+	if errors.Is(err, ErrUnsupportedHybridKey) || errors.Is(err, errMalformedHybrid) {
+		return sshdLine{}, err
 	}
 	end, ok := optionsEnd(cp)
 	if !ok {
 		return sshdLine{}, firstUseful(err, errOpenQuote)
 	}
-	pub, comment, err2 := readKey(strings.TrimLeft(cp[end:], fieldSeparators))
+	pub, comment, err2 := readKey(strings.TrimLeft(cp[end:], fieldSeparators), manageHybrid)
 	if err2 != nil {
 		return sshdLine{}, firstUseful(err, err2)
 	}
@@ -79,23 +90,31 @@ func firstUseful(first, second error) error {
 // readKey reads "TYPE KEYFIELD[ COMMENT]" at the start of s, as sshkey_read
 // does: the type token must name a key type that matches the blob, and the
 // key field is base64 with whitespace inside skipped.
-func readKey(s string) (ssh.PublicKey, string, error) {
+func readKey(s string, manageHybrid bool) (publicMaterial, string, error) {
 	i := strings.IndexAny(s, fieldSeparators)
+	if s == HybridKeyType {
+		pub, err := parseHybrid("", manageHybrid)
+		return pub, "", err
+	}
 	if i < 0 {
 		return nil, "", errNoKey
 	}
 	name := s[:i]
 	want, known := keyTypeFor(name)
-	if !known {
+	if !known && name != HybridKeyType {
 		return nil, "", fmt.Errorf("%w: %q", errNotKeyType, name)
 	}
 	rest := strings.TrimLeft(s[i:], fieldSeparators)
-	if rest == "" {
-		return nil, "", errNoKey
-	}
 	field, comment := rest, ""
 	if j := strings.IndexAny(rest, fieldSeparators); j >= 0 {
 		field, comment = rest[:j], strings.TrimLeft(rest[j:], fieldSeparators)
+	}
+	if name == HybridKeyType {
+		pub, err := parseHybrid(field, manageHybrid)
+		return pub, comment, err
+	}
+	if field == "" {
+		return nil, "", errNoKey
 	}
 	blob, err := decodeKeyField(field)
 	if err != nil {

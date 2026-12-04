@@ -222,6 +222,27 @@ func TestPlanParseErrorRefused(t *testing.T) {
 	}
 }
 
+func TestPlanRefusesUnsupportedHybridKey(t *testing.T) {
+	cfg := emptyDesiredCfg(t)
+	read := fleet.ReadResult{Content: []byte("# header\ngarbage\nrestrict ssh-mldsa44-ed25519 AAAA comment\n")}
+	reader := &fakeReader{byName: map[string]fleet.ReadResult{"web-1": read, "bare": read}}
+	plans := buildPlans(t, cfg, reader, []string{fp(t, 2)})
+	for _, name := range []string{"web-1", "bare"} {
+		p := planFor(t, plans, name)
+		if p.Class != ClassRefused || p.Rendered != nil || ExitCode([]ServerPlan{p}) != 1 {
+			t.Fatalf("%s: expected a refused plan with no write and exit 1, got %+v", name, p)
+		}
+		for _, want := range []string{"line 3", "ssh-mldsa44-ed25519", "file preserved"} {
+			if !strings.Contains(p.Refusal, want) {
+				t.Errorf("%s: refusal %q lacks %q", name, p.Refusal, want)
+			}
+		}
+		if strings.Contains(p.Refusal, "fix the line") {
+			t.Errorf("%s: refusal suggests editing the hybrid entry: %s", name, p.Refusal)
+		}
+	}
+}
+
 func TestPlanUnreachable(t *testing.T) {
 	cfg := planCfg(t)
 	r := &fakeReader{errs: map[string]error{"web-1": errors.New("dial tcp: connection refused")}}
@@ -686,4 +707,30 @@ revoked:
 			t.Errorf("ExitCode = %d, want 1", got)
 		}
 	})
+}
+
+func TestInstalledReplacementGuard(t *testing.T) {
+	const fp = "replacement"
+	key := authkeys.Key{Fingerprint: fp, Options: []string{"restrict", "port-forwarding"}}
+	for _, tc := range []struct {
+		name  string
+		lines []authkeys.Key
+		keys2 bool
+		want  Class
+	}{
+		{"matches", []authkeys.Key{key}, false, ClassChange},
+		{"missing despite login from other source", nil, false, ClassRefused},
+		{"different restrictions", []authkeys.Key{{Fingerprint: fp}}, false, ClassRefused},
+		{"restrict resets earlier forwarding permission", []authkeys.Key{{Fingerprint: fp, Options: []string{"port-forwarding", "restrict"}}}, false, ClassRefused},
+		{"duplicate", []authkeys.Key{key, key}, false, ClassRefused},
+		{"alternate file to disable", []authkeys.Key{key}, true, ClassRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := ServerPlan{Class: ClassChange, Desired: []authkeys.Key{key}}
+			checkInstalledReplacement(&p, audit.ServerResult{AuthorizedKeys2: tc.keys2, Lines: map[string][]authkeys.Key{fp: tc.lines}}, fp)
+			if p.Class != tc.want {
+				t.Fatalf("class %s, want %s", p.Class, tc.want)
+			}
+		})
+	}
 }

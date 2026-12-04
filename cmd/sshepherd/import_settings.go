@@ -56,10 +56,20 @@ var settingLosses = []settingLoss{
 			return lostServers(old, fresh, func(s config.Server) bool { return s.JumpOnly },
 				func(_, now config.Server) bool { return now.JumpOnly }, serverName)
 		}},
+	{"manage_hybrid_keys: true servers", "does not mark", "where they stay, hybrid authorization keys would block managed writes", "keep them",
+		func(old, fresh *config.Config) []string {
+			return lostServers(old, fresh, func(s config.Server) bool { return s.ManageHybridKeys },
+				func(_, now config.Server) bool { return now.ManageHybridKeys }, serverName)
+		}},
 	{"preserve: rules on servers", "drops", "where they stay, apply would remove the lines they keep", "keep them",
 		func(old, fresh *config.Config) []string {
 			return lostServers(old, fresh, func(s config.Server) bool { return len(s.Preserve) > 0 },
 				func(was, now config.Server) bool { return slices.Equal(was.Preserve, now.Preserve) }, serverName)
+		}},
+	{"require_hybrid_kex: true servers", "does not mark", "where they stay, their routes could use classical key exchange", "keep them",
+		func(old, fresh *config.Config) []string {
+			return lostServers(old, fresh, func(s config.Server) bool { return s.RequireHybridKEX },
+				func(_, now config.Server) bool { return now.RequireHybridKEX }, serverName)
 		}},
 }
 
@@ -102,7 +112,7 @@ func markedByKey(fresh *config.Config, keys []string, has func(config.User) bool
 		return false
 	}
 	for _, line := range keys {
-		k, err := authkeys.ParseLine(line)
+		k, err := authkeys.ParseManagedLine(line)
 		if err != nil || k == nil {
 			return false // never on a loaded manifest; unprovable, so not marked
 		}

@@ -53,7 +53,7 @@ solo for conversational turns, single-file edits, and owner-decision points
 treat it like the test suite: a change that makes it stale is an incomplete change.
 Update it *in the same commit* as the work, never as a follow-up.
 
-Update the README whenever any of these change:
+Keep the README concise. Maintain the linked pages in `docs/guide/` as the detailed user reference. Update the relevant guide and any affected README examples whenever these change:
 
 - **Commands and flags** — a new subcommand, a new/renamed/removed flag, or a changed
   default. The command tables list every flag with its default; they must match
@@ -302,6 +302,8 @@ Apache License 2.0 (permissive + explicit patent grant — chosen for broad adop
 including corporate use, while protecting contributors and users).
 
 ## Status
+
+Audit reports the initial negotiated SSH key exchange and its protection for each hop of a destination route in text and JSON, including authenticated hops of a failed read. See `docs/guide/audit.md`. Servers can require hybrid KEX on their complete route and opt in to managing OpenSSH composite authorized keys. Inventory-only remains the default. Rotate supports a fresh replacement-only login proof to finish a staged overlap.
 
 Early development. In place: a user-facing `README.md` covering install, the manifest
 schema, every command and flag, exit codes, and the write-path safety model (keep it

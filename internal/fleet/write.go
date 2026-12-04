@@ -49,6 +49,8 @@ type WriteRequest struct {
 	Content   []byte
 	Expect    Snapshot
 	Survivors []string
+	// Replacement requires an additional exact login after an overlap retirement.
+	Replacement string
 	// DisableKeys2 moves a non-empty ~/.ssh/authorized_keys2 aside (to
 	// Keys2DisabledSuffix) after the write verifies and before the login
 	// probe, so the probe proves the survivors log in without it.

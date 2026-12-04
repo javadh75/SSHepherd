@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,5 +194,39 @@ func TestRenderEmptyFleetShowsConflicts(t *testing.T) {
 	Render(&b, cfg, nil, RenderOptions{})
 	if !strings.HasPrefix(b.String(), "‼ manifest: key ") || !strings.HasSuffix(b.String(), "Summary: 0 servers configured — nothing to audit\n") {
 		t.Errorf("report = %q", b.String())
+	}
+}
+
+func TestRevokedHybridInventory(t *testing.T) {
+	const fingerprint = "SHA256:PwdCORll4fc1VZuqA0RN3k0MLS16G7vc0KffRBzIiHw"
+	cfg := preserveConfig(t)
+	cfg.Tombstones = append(cfg.Tombstones, config.Tombstone{Fingerprint: fingerprint, User: "former", Date: "2026-11-10", Reason: "offboarded"})
+	fields := strings.Fields(testkeys.HybridLine())
+	key := fields[0] + " " + fields[1]
+	valid := testkeys.Line(t, 1) + "\n" + key + " google-ssh kept-by-another-tool\n" +
+		`command="/usr/local/bin/gitea serv key-42" ` + key + "\n"
+	lookalike := testkeys.Line(t, 1) + " " + fingerprint + "\nssh-mldsa44-ed25519 AAAA " + fingerprint + "\n# " + key + "\n"
+	results := Run(t.Context(), cfg, &fakeReader{byName: map[string]fleet.ReadResult{
+		"gitea": {Content: []byte(valid)}, "web-1": {Content: []byte(lookalike)},
+	}}, Options{})
+	if got := ExitCode(cfg, results); got != 2 || tallyResults(cfg, results).revokedKeys != 1 {
+		t.Fatalf("exit = %d, tally = %+v; expected one revoked key despite duplicate lines", got, tallyResults(cfg, results))
+	}
+	hit, miss := jsonServerFor(cfg, results[0], JSONOptions{}), jsonServerFor(cfg, results[1], JSONOptions{})
+	if hit.Status != "critical" || !slices.Equal(hit.CriticalReasons, []string{reasonRevokedKey}) || len(hit.ParseErrors) != 2 || len(hit.Keys.External) != 0 || len(hit.Keys.Unauthorized) != 0 {
+		t.Fatalf("revoked inventory on preserve-rule server = %+v", hit)
+	}
+	for _, entry := range hit.ParseErrors {
+		if entry.Revoked == nil || entry.Revoked.User != "former" || entry.Revoked.Date != "2026-11-10" || entry.Revoked.Reason != "offboarded" || entry.Fingerprint != fingerprint || entry.Kind != "unsupported_key_type" {
+			t.Errorf("invalid tombstone metadata for inventory entry: %+v", entry)
+		}
+	}
+	if miss.Status != "drift" || len(miss.CriticalReasons) != 0 || len(miss.ParseErrors) != 1 || miss.ParseErrors[0].Revoked != nil {
+		t.Errorf("fingerprint text or malformed key incorrectly matched revocation: %+v", miss)
+	}
+	var out bytes.Buffer
+	Render(&out, cfg, results, RenderOptions{})
+	if strings.Count(out.String(), "CRITICAL: revoked key") != 2 || !strings.Contains(out.String(), "apply preserves this file") {
+		t.Errorf("missing critical inventory and file preservation warnings:\n%s", &out)
 	}
 }

@@ -616,3 +616,31 @@ func TestRenderUnknownKeyShowsComment(t *testing.T) {
 		t.Errorf("comment-less unowned key must keep a bare (unknown) label:\n%s", out)
 	}
 }
+
+func TestRenderUnsupportedHybridKeyGolden(t *testing.T) {
+	cfg := reportConfig(t)
+	// Use the same key on two hosts with different line numbers, comments,
+	// and options: its fingerprint is independent of all three.
+	fields := strings.Fields(testkeys.HybridLine())
+	if len(fields) < 2 || fields[0] != authkeys.HybridKeyType {
+		t.Fatal("expected an OpenSSH hybrid public key fixture")
+	}
+	hybrid := fields[0] + " " + fields[1]
+	first := testkeys.Line(t, 1) + "\n" + testkeys.Line(t, 2) + "\nrestrict " + hybrid + " first-host\n" +
+		"restrict ssh-mldsa44-ed25519 AAAA malformed\ngarbage entry\n"
+	second := testkeys.Line(t, 1) + "\n" + hybrid + " second-host\n"
+	results := Run(t.Context(), cfg, &fakeReader{byName: map[string]fleet.ReadResult{
+		"web-1": {Content: []byte(first)},
+		"web-2": {Content: []byte(second)},
+	}}, Options{})
+	const fingerprint = "SHA256:PwdCORll4fc1VZuqA0RN3k0MLS16G7vc0KffRBzIiHw"
+	for _, r := range results {
+		if len(r.ParseErrs) == 0 || r.ParseErrs[0].HybridFingerprint() != fingerprint {
+			t.Fatalf("%s: expected the fixture's fingerprint, got %v", r.Server.Name, r.ParseErrs)
+		}
+	}
+	if code := ExitCode(cfg, results); code != 1 {
+		t.Errorf("ExitCode = %d, want 1", code)
+	}
+	renderBoth(t, cfg, results, "report_unsupported_hybrid_key")
+}

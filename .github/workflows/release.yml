@@ -398,7 +398,7 @@ jobs:
       - name: Sign the digest (cosign keyless)
         run: cosign sign --yes "$IMAGE_REPO@$DIGEST"
 
-      # Keep this command byte-identical to README.md "Releases".
+      # Keep this command byte-identical to docs/guide/development.md "Releases".
       - name: Verify the signature the way users do
         run: |
           cosign verify "$IMAGE_REPO@$DIGEST" \

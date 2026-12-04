@@ -20,6 +20,7 @@ import (
 func FuzzLoad(f *testing.F) {
 	k1, k2 := testkeys.Line(f, 1), testkeys.Line(f, 2)
 	seeds := []string{
+		"users: [{name: a, operator: true, keys: ['" + testkeys.HybridLine() + "']}]\nservers: [{name: a, host: a, user: a, manage_hybrid_keys: true}]",
 		"",
 		"users: [",
 		manifest(k1, k2),
@@ -316,7 +317,7 @@ revoked:
 
 func fpFor(tb testing.TB, line string) string {
 	tb.Helper()
-	k, err := authkeys.ParseLine(line)
+	k, err := authkeys.ParseManagedLine(line)
 	if err != nil || k == nil {
 		tb.Fatalf("fpFor: %v", err)
 	}
@@ -349,7 +350,8 @@ func checkRenderRoundTrip(t *testing.T, cfg *Config, server string) {
 	if err != nil {
 		t.Fatalf("server %q: Render: %v", server, err)
 	}
-	back, perrs := authkeys.ParseFile(out)
+	srv, _ := cfg.ServerNamed(server)
+	back, perrs := authkeys.ParseFileForServer(out, srv.ManageHybridKeys)
 	if len(perrs) > 0 || len(back) != len(entries) {
 		t.Fatalf("server %q: rendered file does not re-parse (%d keys of %d, errs %v):\n%s",
 			server, len(back), len(entries), perrs, out)

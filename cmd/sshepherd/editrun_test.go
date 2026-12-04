@@ -85,8 +85,8 @@ func TestUnionFPs(t *testing.T) {
 // parts of CMD (quoted like applyHint), and the operator's second line.
 func TestOverlapHint(t *testing.T) {
 	bob := overlapFinish{user: "bob", oldFP: "SHA256:old+/="}
-	ops := overlapFinish{user: "ops", oldFP: "SHA256:old", operator: true}
-	const opLine = "if the old key is how this machine logs in, run the finish with --identity pointing at the new key's private key, or the lockout guard will refuse it\n"
+	ops := overlapFinish{user: "ops", oldFP: "SHA256:old", newFP: "SHA256:new", operator: true}
+	const opLine = "load the replacement into your agent or pass its supported private key with --identity for the exact login proof\n"
 	for _, tt := range []struct {
 		name                   string
 		o                      overlapFinish
@@ -106,9 +106,9 @@ func TestOverlapHint(t *testing.T) {
 		{"no grants", bob, "sshepherd.yaml", defaultKnownHosts, 0, 0, true,
 			"new key recorded — bob has no grants yet, so no server was contacted; finish the overlap with: sshepherd revoke --key SHA256:old+/=\n"},
 		{"operator", ops, "sshepherd.yaml", defaultKnownHosts, 2, 0, false,
-			"overlap started — every affected server accepts both keys; once every client uses the new key, finish with: sshepherd revoke --key SHA256:old --operator\n" + opLine},
+			"overlap started — every affected server accepts both keys; once every client uses the new key, finish with: sshepherd rotate --finish-overlap --old SHA256:old --new SHA256:new --operator -- ops\n" + opLine},
 		{"operator, run flags", ops, "/etc/fleet.yaml", "/kh", 2, 0, false,
-			"overlap started — every affected server accepts both keys; once every client uses the new key, finish with: sshepherd revoke --key SHA256:old --config /etc/fleet.yaml --known-hosts /kh --operator\n" + opLine},
+			"overlap started — every affected server accepts both keys; once every client uses the new key, finish with: sshepherd rotate --finish-overlap --old SHA256:old --new SHA256:new --config /etc/fleet.yaml --known-hosts /kh --operator -- ops\n" + opLine},
 	} {
 		h := (&connFlags{cfgPath: tt.cfg, knownHosts: tt.kh}).followUp()
 		if got := overlapHint(tt.o, h, tt.affected, tt.noApply, tt.notConverged); got != tt.want {

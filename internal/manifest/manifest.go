@@ -248,6 +248,9 @@ func (f *File) Encode() ([]byte, error) {
 	}
 	out := buf.Bytes()
 	if _, err := config.Parse(out); err != nil {
+		if errors.Is(err, config.ErrHybridGrantNeedsOptIn) {
+			return nil, fmt.Errorf("edit would grant a hybrid key without server opt-in: %w", err)
+		}
 		return nil, fmt.Errorf("bug: edited manifest fails validation: %w", err)
 	}
 	return out, nil

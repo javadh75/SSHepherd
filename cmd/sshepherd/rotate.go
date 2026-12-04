@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,10 +21,11 @@ var rotateNow = time.Now
 
 func newRotateCmd(a *app, stdout io.Writer) *cobra.Command {
 	var (
-		f       editFlags
-		oldFlag []string
-		newFlag []string
-		keepOld bool
+		f             editFlags
+		oldFlag       []string
+		newFlag       []string
+		keepOld       bool
+		finishOverlap bool
 	)
 	cmd := &cobra.Command{
 		Use:   "rotate USER --old KEY --new KEY",
@@ -37,10 +39,14 @@ func newRotateCmd(a *app, stdout io.Writer) *cobra.Command {
 			"line or a .pub path. Rotating the key you log in with? Pass the new\n" +
 			"private key with --identity, so the lockout guard and the post-write\n" +
 			"login probe can use it. Protected users need --operator (the flag is kept).\n" +
+			"The default swap uses the normal surviving-key login check. To prove the exact\n" +
+			"replacement before retirement, install both keys with --keep-old, then use\n" +
+			"--finish-overlap with the replacement credential available. That mode\n" +
+			"also accepts the already-declared replacement fingerprint for --new.\n" +
 			"Saves and confirms like revoke.\n\n" + exitCodesWrite,
 		Example: "  # Replace a key in place\n" +
 			"  sshepherd rotate alice --old ~/.ssh/alice_old.pub --new ~/.ssh/alice_new.pub\n\n" +
-			"  # Overlap old and new while clients switch, finish later with revoke --key\n" +
+			"  # Overlap old and new while clients switch, finish a verified operator rotation with --finish-overlap\n" +
 			"  sshepherd rotate deploy --old ~/.ssh/deploy_old.pub --new ~/.ssh/deploy_2027.pub --keep-old\n\n" +
 			"  # Headless rotation of the key this machine logs in with\n" +
 			"  sshepherd rotate ci --operator --old ~/.ssh/ci_old.pub --new ~/.ssh/ci_new.pub --yes --identity ~/.ssh/ci_old --identity ~/.ssh/ci_new",
@@ -51,6 +57,9 @@ func newRotateCmd(a *app, stdout io.Writer) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if finishOverlap && (keepOld || f.noApply) {
+				return errors.New("--finish-overlap requires live login verification and cannot be combined with --keep-old or --no-apply")
+			}
 			ids, err := f.validate(cmd)
 			if err != nil {
 				return err
@@ -70,7 +79,7 @@ func newRotateCmd(a *app, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			newArg, err := parseKeyArg(roleNew, newFlag[0])
+			newArg, err := rotationNewKey(newFlag[0], finishOverlap)
 			if err != nil {
 				return err
 			}
@@ -78,7 +87,7 @@ func newRotateCmd(a *app, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ep, err := planRotate(mf, args[0], oldArg, newArg, rotateOpts{operator: f.operator, keepOld: keepOld, now: rotateNow(), memo: f.memo()})
+			ep, err := planRotate(mf, args[0], oldArg, newArg, rotateOpts{operator: f.operator, keepOld: keepOld, finishOverlap: finishOverlap, now: rotateNow(), memo: f.memo()})
 			if err != nil {
 				return err
 			}
@@ -90,16 +99,19 @@ func newRotateCmd(a *app, stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringArrayVar(&oldFlag, "old", nil, "the `KEY` to rotate out: a SHA256: fingerprint, a public-key line, or a .pub file path")
 	cmd.Flags().StringArrayVar(&newFlag, "new", nil, "the `KEY` to rotate in: a public-key line or a .pub file path")
 	cmd.Flags().BoolVar(&keepOld, "keep-old", false,
-		"add the new key alongside the old one instead of replacing it (overlap; the new key keeps the old line's options, expiry-time included); finish later with 'sshepherd revoke --key OLD'")
+		"add the new key alongside the old one instead of replacing it (overlap; the new key keeps the old line's options, expiry-time included); finish operator rotation with --finish-overlap")
+	cmd.Flags().BoolVar(&finishOverlap, "finish-overlap", false,
+		"retire an overlapped old key only after fresh logins with the replacement alone on every affected server (also verified during --dry-run)")
 	return cmd
 }
 
 // rotateOpts are planRotate's flags and clock.
 type rotateOpts struct {
-	operator bool      // --operator
-	keepOld  bool      // --keep-old: add the new key after the old one
-	now      time.Time // the expiry-time= check's clock
-	memo     editMemo  // date and --reason for the tombstone
+	finishOverlap bool      // retire a previously installed replacement only after login proof
+	operator      bool      // --operator
+	keepOld       bool      // --keep-old: add the new key after the old one
+	now           time.Time // the expiry-time= check's clock
+	memo          editMemo  // date and --reason for the tombstone
 }
 
 // planRotate resolves and applies 'rotate USER --old --new' against the
@@ -126,6 +138,9 @@ func planRotate(mf *manifest.File, user string, oldArg, newArg keyArg, opts rota
 	case newArg.Fingerprint == oldArg.Fingerprint:
 		return editPlan{}, errors.New("--new is the same key as --old")
 	}
+	if opts.finishOverlap {
+		return finishOverlapPlan(mf, user, oldArg, newArg, opts)
+	}
 	if o, taken := cfg.OwnerOf(newArg.Fingerprint); taken {
 		return editPlan{}, fmt.Errorf("--new %s is already in the manifest (owned by %s)", keyName(newArg), o.Name)
 	}
@@ -150,7 +165,7 @@ func planRotate(mf *manifest.File, user string, oldArg, newArg keyArg, opts rota
 		err = mf.AddKeyAfter(user, oldArg.Fingerprint, line)
 		ep.stillHas = user + "'s new key would get no"
 		ep.saveNote = "an apply from a copy without this edit removes the new key — clients that already switched would be locked out"
-		ep.overlap = &overlapFinish{user: user, oldFP: oldArg.Fingerprint, operator: u.IsProtected()}
+		ep.overlap = &overlapFinish{user: user, oldFP: oldArg.Fingerprint, newFP: newArg.Fingerprint, operator: u.IsProtected()}
 	} else {
 		err = mf.ReplaceKey(user, oldArg.Fingerprint, line)
 		ep.formerNote, ep.removesKey, ep.stillHas = "rotated out", true, user+"'s old key still has"
@@ -210,9 +225,37 @@ func rotatedLine(u config.User, oldArg, newArg keyArg, now time.Time) (line, exp
 // manifestKey parses u's manifest line for fingerprint fp.
 func manifestKey(u config.User, fp string) (authkeys.Key, error) {
 	for _, line := range u.Keys {
-		if k, err := authkeys.ParseLine(line); err == nil && k != nil && k.Fingerprint == fp {
+		if k, err := authkeys.ParseManagedLine(line); err == nil && k != nil && k.Fingerprint == fp {
 			return *k, nil
 		}
 	}
 	return authkeys.Key{}, fmt.Errorf("bug: %s's key %s not found in the manifest", u.Name, fp)
+}
+
+// finishOverlapPlan removes just the old entry. Retaining the new entry in
+// place preserves its deployed options and comments.
+func finishOverlapPlan(mf *manifest.File, user string, oldArg, newArg keyArg, opts rotateOpts) (editPlan, error) {
+	owner, ok := mf.Config().OwnerOf(newArg.Fingerprint)
+	if !ok || owner.Name != user {
+		return editPlan{}, fmt.Errorf("--finish-overlap requires both keys on %s in the manifest; install the overlap with --keep-old first", user)
+	}
+	memo := opts.memo
+	memo.reason = cmp.Or(memo.reason, "rotated out")
+	ep, err := planRevokeKeys(mf, []keyArg{oldArg}, opts.operator, memo)
+	if err != nil {
+		return editPlan{}, err
+	}
+	ep.summary.Edits[0] = apply.Edit{Kind: apply.EditRotate, User: user, Fingerprint: oldArg.Fingerprint, NewFingerprint: newArg.Fingerprint}
+	ep.formerNote = "rotated out"
+	ep.replacement = newArg.Fingerprint
+	return ep, nil
+}
+
+// The overlap already contains the new key material, so its fingerprint
+// suffices to select it for retirement of the old credential.
+func rotationNewKey(arg string, finish bool) (keyArg, error) {
+	if finish && strings.HasPrefix(arg, "SHA256:") {
+		return fingerprintArg("--new (--finish-overlap)", arg, arg)
+	}
+	return parseKeyArg(roleNew, arg)
 }

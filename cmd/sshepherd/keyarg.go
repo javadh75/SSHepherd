@@ -146,7 +146,7 @@ func parseKeyLine(role keyRole, line string) (*authkeys.Key, error) {
 	if isCertLine(line) {
 		return nil, certError(line)
 	}
-	k, err := authkeys.ParseLine(line)
+	k, err := authkeys.ParseManagedLine(line)
 	if err != nil {
 		return nil, fmt.Errorf("not a valid public key line: %w; quote the whole line", err)
 	}
@@ -207,7 +207,7 @@ func keyFileArg(role keyRole, arg string, data []byte) (keyArg, error) {
 	if isCertLine(lines[0]) {
 		return a, fmt.Errorf("%s %s is an SSH certificate, not a public key — pass the plain key (id_ed25519.pub, not id_ed25519-cert.pub)", role, arg)
 	}
-	k, err := authkeys.ParseLine(lines[0])
+	k, err := authkeys.ParseManagedLine(lines[0])
 	if err != nil || k == nil {
 		return a, fmt.Errorf("%s %s: does not hold a valid public key line", role, arg)
 	}

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/javadh75/SSHepherd/internal/testkeys"
 )
 
 // FuzzParseLine asserts the core safety property: parsing arbitrary, possibly
@@ -25,6 +27,7 @@ func FuzzParseLine(f *testing.F) {
 			"ssh-ed25519-cert-v01@openssh.com "+strings.Fields(line)[1],
 			`command="a \" b" ssh-rsa `+strings.Fields(line)[1])
 	}
+	seeds = append(seeds, testkeys.HybridLine(), HybridKeyType+" AAAA")
 	seeds = append(seeds, sshdGrammarLines(f)...)
 	for _, s := range seeds {
 		f.Add(s)
@@ -88,12 +91,13 @@ func FuzzRenderRoundTrip(f *testing.F) {
 	if line, err := deterministicKeyLine(); err == nil {
 		seedLine = line
 	}
+	f.Add(testkeys.HybridLine(), "op@laptop")
 	f.Add(seedLine, "alice@work")
 	f.Add(seedLine+" inline@old", "")
 	f.Add(`command="echo a,b c",restrict `+seedLine, "with spaces")
 	f.Add("no-pty "+seedLine, "x\ny") // hostile comment: must be skipped by validation
 	f.Fuzz(func(t *testing.T, line, comment string) {
-		k, err := ParseLine(line)
+		k, err := ParseManagedLine(line)
 		if err != nil || k == nil {
 			t.Skip("not a key line")
 		}
@@ -104,7 +108,7 @@ func FuzzRenderRoundTrip(f *testing.F) {
 		if err != nil {
 			t.Fatalf("RenderLine failed on a ParseLine-produced key: %v", err)
 		}
-		k2, err := ParseLine(out)
+		k2, err := ParseManagedLine(out)
 		if err != nil || k2 == nil {
 			t.Fatalf("rendered line does not re-parse: %q (%v)", out, err)
 		}

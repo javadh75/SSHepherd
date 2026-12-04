@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -275,6 +276,107 @@ servers:
 	for _, line := range strings.Split(stderr, "\n") {
 		if strings.Contains(line, "hint:") && !strings.HasPrefix(line, "error:") {
 			t.Errorf("strict-mode hint line %q, want it at error level", line)
+		}
+	}
+}
+
+// The public fixture comes from openssh-portable V_10_6_P2, under
+// regress/unittests/sshkey/testdata/mldsa44_ed25519_1.pub.
+func TestHybridKeyDiagnosticHermetic(t *testing.T) {
+	const fingerprint = "SHA256:PwdCORll4fc1VZuqA0RN3k0MLS16G7vc0KffRBzIiHw"
+	const hybridType = "ssh-mldsa44-ed25519"
+	hybrid, err := os.ReadFile("../../internal/testkeys/testdata/openssh-10.6-hybrid.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := sshtest.Key(1)
+	pub := sshtest.Signer(t, user).PublicKey()
+	t.Setenv("SSH_AUTH_SOCK", sshtest.Agent(t, user))
+	login := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	// Separate SSH endpoints, separate files, and the same hybrid key on
+	// different lines. Only the first file includes a malformed declaration.
+	originals := []string{
+		login + "\nrestrict " + strings.TrimSpace(string(hybrid)) + "\n" + hybridType + " AAAA malformed\n",
+		login + "\n# externally managed\n" + string(hybrid),
+	}
+	var paths, knownHosts, servers []string
+	for i, original := range originals {
+		home := shortHome(t)
+		if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(home, ".ssh", "authorized_keys")
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		host := sshtest.Signer(t, sshtest.Key(byte(40+i)))
+		srv := sshtest.NewServer(t, sshtest.ServerConfig{
+			HostKeys: []ssh.Signer{host}, Authorized: []ssh.PublicKey{pub}, Handle: sshtest.ShellHandler(home),
+		})
+		knownHosts = append(knownHosts, srv.KnownHostsLine(host.PublicKey()))
+		servers = append(servers, fmt.Sprintf("  - {name: web-%d, host: 127.0.0.1, port: %d, user: deploy}", i+1, srv.Port))
+		paths = append(paths, path)
+	}
+	kh := sshtest.KnownHostsFile(t, knownHosts...)
+	cfg := writeConfig(t, fmt.Sprintf(`
+users:
+  - {name: alice, keys: ["%s"]}
+servers:
+%s
+access:
+  - {user: alice, servers: ["*"]}
+`, login, strings.Join(servers, "\n")))
+	runDrift := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if code := run(append(args, "--config", cfg, "--known-hosts", kh), &out, &errBuf); code != 1 {
+			t.Fatalf("%v exit = %d, want 1\n%s\n%s", args, code, &out, &errBuf)
+		}
+		return out.String()
+	}
+
+	reportText := runDrift("audit")
+	if strings.Count(reportText, fingerprint) != 2 {
+		t.Errorf("want the fingerprint twice in text, once per server:\n%s", reportText)
+	}
+	var report struct {
+		Servers []struct {
+			Name   string
+			Errors []struct {
+				Line        int
+				Kind        string
+				KeyType     string `json:"key_type"`
+				Fingerprint *string
+			} `json:"parse_errors"`
+		}
+	}
+	if err := json.Unmarshal([]byte(runDrift("audit", "--json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Servers) != 2 {
+		t.Fatalf("got %d servers, want both endpoints", len(report.Servers))
+	}
+	for i, srv := range report.Servers {
+		if srv.Name != fmt.Sprintf("web-%d", i+1) || len(srv.Errors) != 2-i {
+			t.Fatalf("unexpected diagnostic rows for endpoint %d: %+v", i, srv)
+		}
+		key := srv.Errors[0]
+		if key.Line != i+2 || key.Kind != "unsupported_key_type" || key.KeyType != hybridType || key.Fingerprint == nil || *key.Fingerprint != fingerprint {
+			t.Errorf("%s line %d: unexpected valid-key diagnostic %+v", srv.Name, i+2, key)
+		}
+	}
+	malformed := report.Servers[0].Errors[1]
+	if malformed.Line != 3 || malformed.Fingerprint != nil {
+		t.Errorf("malformed key has an unexpected diagnostic %+v", malformed)
+	}
+	applyText := runDrift("apply", "--yes")
+	if strings.Count(applyText, hybridType) < 2 {
+		t.Errorf("want an unsupported-key refusal for both servers:\n%s", applyText)
+	}
+	for i, path := range paths {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != originals[i] {
+			t.Fatalf("web-%d authorized_keys changed or unreadable after refused apply: %v", i+1, err)
 		}
 	}
 }
