@@ -5,11 +5,11 @@ Exit codes:
   0  compliant (a header serial below the manifest's is not drift)
   1  drift or unreachable servers (compliance not proven), including a server
      written by a newer manifest serial and a key installed where its access
-     was revoked
+     was revoked; also an unknown assessment in an enabled patch inventory
   2  critical: a missing operator or protected key or one that cannot log
      in, a changed or @revoked host key or a changed host key type, a
      world-writable managed path, a revoked key still installed, a forged
-     header serial, or a policy conflict in the manifest
+     header serial, a policy conflict, or an affected patch assessment
   3  tool error: bad flags, unloadable manifest, failed preflight, interrupted
 
 Usage:
@@ -36,6 +36,8 @@ Flags:
       --known-hosts string              path to known_hosts (strict host-key checking) (default "~/.ssh/known_hosts")
       --offer-all-keys                  offer every loaded key to every server (default: only the keys the manifest grants there)
       --parallel int                    max concurrent server audits (default 32)
+      --patch-inventory FILE            report OpenSSH advisory assessments from trusted local JSON FILE
+      --require-hybrid-kex              require hybrid key exchange on every hop of each selected route for this audit
       --server stringArray              audit only this server (repeatable); a policy conflict anywhere in the manifest still exits 2
 
 Global Flags:

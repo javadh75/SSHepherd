@@ -50,11 +50,11 @@ func TestHostKeyTypeClassification(t *testing.T) {
 		want     []string
 	}{
 		{
-			name:     "only ssh-dss recorded: nothing verifiable was lost",
+			name:     "only a hardware-backed key recorded: nothing verifiable was lost",
 			hostKeys: []ssh.Signer{plain},
-			khLines:  func(f fixture) []string { return []string{f.srv.KnownHostsLine(dsaKey(t))} },
+			khLines:  func(f fixture) []string { return []string{f.srv.KnownHostsLine(securityKey(t))} },
 			kind:     fleet.ErrorKindHostKeyTypeUnrecorded,
-			want:     []string{"not recorded", "recorded: ssh-dss"},
+			want:     []string{"not recorded", "recorded: sk-ssh-ed25519@openssh.com"},
 		},
 		{
 			name:     "a CA-only host presenting a plain key of another type",
@@ -103,6 +103,40 @@ func TestHostKeyTypeClassification(t *testing.T) {
 			}
 			if n := len(f.srv.Attempts()); n != 0 {
 				t.Errorf("%d auth attempts reached an untrusted host, want 0", n)
+			}
+		})
+	}
+}
+
+func TestNativeHybridHostSignatures(t *testing.T) {
+	private, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := sshtest.Signer(t, sshtest.Key(50))
+	user := sshtest.Key(1)
+	for _, tc := range []struct {
+		algorithm string
+		host      ssh.Signer
+		pin       func(fixture) string
+	}{
+		{ssh.KeyAlgoMLDSA44Ed25519, signer, func(f fixture) string { return f.srv.KnownHostsLine(signer.PublicKey()) }},
+		{ssh.CertAlgoMLDSA44Ed25519, hostCert(t, signer, ca, ssh.CertTimeInfinity), func(f fixture) string { return caLine(f, ca.PublicKey()) }},
+	} {
+		t.Run(tc.algorithm, func(t *testing.T) {
+			f := newFixture(t, sshtest.ServerConfig{HostKeys: []ssh.Signer{tc.host}, Authorized: []ssh.PublicKey{sshtest.Signer(t, user).PublicKey()}}, user)
+			kh := sshtest.KnownHostsFile(t, tc.pin(f))
+			conn, observed, err := f.dialer(kh).ConnectObserved(ctxTimeout(t, 10*time.Second), f.cfgSrv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if len(observed) != 1 || observed[0].HostKeyAlgorithm != tc.algorithm {
+				t.Fatalf("negotiated: %+v", observed)
 			}
 		})
 	}

@@ -15,17 +15,16 @@ const (
 // minRSABits is the smallest RSA modulus the key policy accepts.
 const minRSABits = 2048
 
-// keyTypeDSA is ssh.KeyAlgoDSA's value, spelled here because x/crypto marks
-// the constant deprecated (staticcheck SA1019).
+// keyTypeDSA is the historical algorithm identifier from RFC 4253.
 const keyTypeDSA = "ssh-dss"
 
-// certTypeDSA is ssh.CertAlgoDSAv01's value, spelled for the same reason.
+// certTypeDSA identifies historical DSA certificates, which fail closed.
 const certTypeDSA = "ssh-dss-cert-v01@openssh.com"
 
 // StrengthIssue names a key too weak to use: WeakDSA, or WeakRSAUnder2K with
 // the modulus size; "" otherwise. A certificate's own type never matches,
 // so a certificate line is judged by nothing here.
-func StrengthIssue(pub ssh.PublicKey) (issue string, bits int) {
+func StrengthIssue(pub publicMaterial) (issue string, bits int) {
 	switch pub.Type() {
 	case keyTypeDSA:
 		return WeakDSA, 0

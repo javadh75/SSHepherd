@@ -29,8 +29,8 @@ func TestMatchGlob(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.pattern+"/"+tt.s, func(t *testing.T) {
-			if got := matchGlob(tt.pattern, tt.s); got != tt.want {
-				t.Errorf("matchGlob(%q, %q) = %v, want %v", tt.pattern, tt.s, got, tt.want)
+			if got := MatchHostGlob(tt.pattern, tt.s); got != tt.want {
+				t.Errorf("MatchHostGlob(%q, %q) = %v, want %v", tt.pattern, tt.s, got, tt.want)
 			}
 		})
 	}

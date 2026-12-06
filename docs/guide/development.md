@@ -30,7 +30,7 @@ needed change when `go.mod`/`go.sum` are not tidy, and never rewrites them. Re-r
 different Go toolchain, and `make gosec` fails if gosec cannot type-check the code. The gate supports the Go 1.27 line (what CI runs): when the
 `go` on your `PATH` is from another line (e.g. Homebrew's newest), every `make`
 target — and the pre-push hook, which goes through `make` — runs under the pinned
-`go1.27.3` instead, which the `go` command downloads once. Set `GOTOOLCHAIN`
+`go1.27.4` instead, which the `go` command downloads once. Set `GOTOOLCHAIN`
 yourself (`make GOTOOLCHAIN=local …`) to override.
 
 The gate includes `gofmt`, `go vet`, `golangci-lint`, whole-program `deadcode`,
@@ -57,6 +57,8 @@ target for 2 minutes daily, keeping the generated corpus between runs. Every pus
 scans its new commits for secrets and reports benchmark deltas. CI also Trivy-scans the published `latest` image for both architectures (job
 `published-image-scan`, "Published image CVEs"). Before the first `vX.Y.Z` tag there is
 nothing to scan and the job passes. After that, a registry error fails it.
+
+**Release calendar.** [December 8, 2026 — Go security patch review (.ics)](../release-notes/go-1.27.5-review.ics). The Go team plans to release Go 1.27.5 during US business hours. After publication, assess the six standard-library advisories against the CLI, update the Go module, Makefile and digest-pinned Docker builder together, rebuild the binary and image, and run the quality gate, vulnerability scan and integration suites. [Go security pre-announcement](https://www.openwall.com/lists/oss-security/2026/12/02/12)
 
 **Releases.** Pushing a `vMAJOR.MINOR.PATCH` tag runs `.github/workflows/release.yml`.
 It refuses a tag whose commit is not on `master`, then runs `make check` (including

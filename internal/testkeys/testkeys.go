@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	_ "embed"
+	"encoding/base64"
 	"math/big"
 	"strings"
 	"testing"
@@ -51,7 +52,7 @@ func RSALine(tb testing.TB, seed byte, bits int) string {
 
 // DSALine returns a parseable ssh-dss authorized_keys line derived from
 // seed, built from the wire format because crypto/dsa is deprecated. The
-// values are not a valid DSA group; x/crypto only checks P's and Q's sizes.
+// values meet the legacy inventory reader's size and range checks.
 func DSALine(tb testing.TB, seed byte) string {
 	tb.Helper()
 	blob := ssh.Marshal(struct {
@@ -64,9 +65,5 @@ func DSALine(tb testing.TB, seed byte) string {
 		big.NewInt(2),
 		big.NewInt(int64(seed) + 3),
 	})
-	pub, err := ssh.ParsePublicKey(blob)
-	if err != nil {
-		tb.Fatalf("testkeys: %v", err)
-	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	return "ssh-dss " + base64.StdEncoding.EncodeToString(blob)
 }

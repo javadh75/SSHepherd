@@ -21,14 +21,15 @@ import (
 // hermeticFleet runs one in-process SSH server (commands through the local
 // /bin/sh, HOME=home) with an agent holding the login key on
 // SSH_AUTH_SOCK, and returns a manifest granting that key on it.
-func hermeticFleet(t *testing.T, home string) (*sshtest.Server, ssh.PublicKey, string) {
+func hermeticFleet(t *testing.T, home string, exchanges ...string) (*sshtest.Server, ssh.PublicKey, string) {
 	t.Helper()
 	user := sshtest.Key(1)
 	host := sshtest.Signer(t, sshtest.Key(40))
 	srv := sshtest.NewServer(t, sshtest.ServerConfig{
-		HostKeys:   []ssh.Signer{host},
-		Authorized: []ssh.PublicKey{sshtest.Signer(t, user).PublicKey()},
-		Handle:     sshtest.ShellHandler(home),
+		KeyExchanges: exchanges,
+		HostKeys:     []ssh.Signer{host},
+		Authorized:   []ssh.PublicKey{sshtest.Signer(t, user).PublicKey()},
+		Handle:       sshtest.ShellHandler(home),
 	})
 	t.Setenv("SSH_AUTH_SOCK", sshtest.Agent(t, user))
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshtest.Signer(t, user).PublicKey())))
@@ -378,5 +379,33 @@ access:
 		if err != nil || string(got) != originals[i] {
 			t.Fatalf("web-%d authorized_keys changed or unreadable after refused apply: %v", i+1, err)
 		}
+	}
+}
+
+func TestAuditAdvisoryPilot(t *testing.T) {
+	srv, host, cfg := hermeticFleet(t, shortHome(t), ssh.KeyExchangeCurve25519)
+	kh := sshtest.KnownHostsFile(t, srv.KnownHostsLine(host))
+	args := []string{"audit", "--config", cfg, "--known-hosts", kh, "--json"}
+	var out, stderr bytes.Buffer
+	if code := run(append(args, "--require-hybrid-kex"), &out, &stderr); code != 1 || !strings.Contains(out.String(), "require_hybrid_kex") || len(srv.Attempts()) != 0 {
+		t.Fatalf("pilot exit %d, report %s, stderr %s", code, out.String(), stderr.String())
+	}
+	inventory := writeConfig(t, `{"web-1":{"CVE-2026-123158":"affected","CVE-2026-110928":"patched"}}`)
+	out.Reset()
+	if code := run(append(args, "--patch-inventory", inventory), &out, &stderr); code != 2 {
+		t.Fatalf("inventory exit %d, report %s, stderr %s", code, out.String(), stderr.String())
+	}
+	var report struct {
+		Servers []struct {
+			Status      string
+			PatchStatus map[string]string `json:"patch_status"`
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Servers) != 1 || report.Servers[0].Status != "compliant" || report.Servers[0].PatchStatus["CVE-2026-123158"] != "affected" {
+		t.Fatalf("unexpected audit report %s (%v)", out.String(), err)
+	}
+	out.Reset()
+	if code := run(append(args, "--patch-inventory", ""), &out, &stderr); code != 3 || out.Len() != 0 {
+		t.Fatalf("explicit empty inventory: exit %d, report %s", code, out.String())
 	}
 }

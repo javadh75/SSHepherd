@@ -10,8 +10,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/crypto/ssh"
+	"github.com/javadh75/SSHepherd/internal/authkeys/keywire"
 )
+
+// publicMaterial suffices to inventory legacy DSA without giving it a verifier.
+type publicMaterial interface {
+	Type() string
+	Marshal() []byte
+}
 
 // Key is a single parsed authorized_keys entry.
 type Key struct {
@@ -60,18 +66,14 @@ func parseLine(line string, manageHybrid bool) (*Key, publicMaterial, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse authorized_keys line: %w", err)
 	}
-	var weak string
-	var bits int
-	if native, ok := f.pub.(ssh.PublicKey); ok {
-		weak, bits = StrengthIssue(native)
-	}
+	weak, bits := StrengthIssue(f.pub)
 	return &Key{
 		Weak:        weak,
 		WeakBits:    bits,
 		Type:        f.pub.Type(),
 		Comment:     strings.TrimSpace(f.comment),
 		Options:     f.options,
-		Fingerprint: fingerprintOf(f.pub),
+		Fingerprint: keywire.Fingerprint(f.pub.Marshal()),
 		Raw:         strings.TrimRightFunc(strings.TrimLeft(line, fieldSeparators), unicode.IsSpace),
 	}, f.pub, nil
 }

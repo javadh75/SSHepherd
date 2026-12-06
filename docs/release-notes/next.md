@@ -1,5 +1,11 @@
 ## Upgrade notes
 
+**SSH host authentication.** A host CA pin authorizes certificates for matching hosts. A server presenting a plain key must match a plain pin. Host certificates must list the requested hostname among their principals. Reissue certificates that use an empty principals list before rolling out the upgrade. Deployments serving the CA key itself as a host identity should provision a dedicated host key and verify it out of band.
+
+**Hybrid login.** The CLI uses the released Go SSH library to authenticate with OpenSSH hybrid private-key files and to verify pinned hybrid host keys. Enabling hybrid key management remains a per-server decision.
+
+**Legacy DSA.** Plain `ssh-dss` entries in managed `authorized_keys` files remain visible for inventory and revocation. An unsupported DSA certificate entry blocks rewriting that file. The SSH transport rejects DSA host keys. If your `known_hosts` includes old DSA records, prepare a trust file with independently verified supported pins and preserve applicable CA and revocation records before switching `--known-hosts`.
+
 **Weak keys are now policy conflicts.** A DSA key, or an RSA key under 2048 bits, that a
 manifest grants on at least one server is no longer accepted silently:
 

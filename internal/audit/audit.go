@@ -35,6 +35,9 @@ type ServerResult struct {
 	Diff           authkeys.Result
 	// KeyExchanges records the SSH handshakes for this read in route order.
 	KeyExchanges []fleet.KeyExchange
+	// PatchStatus holds validated operator assessments by advisory ID. SSH reads
+	// neither supply these assessments nor establish their accuracy.
+	PatchStatus map[string]string
 	// Duplicates lists fingerprints installed on more than one line, in
 	// first-occurrence order. Diff collapses them (first wins), but sshd
 	// keeps scanning after a line whose options refuse a login, so an

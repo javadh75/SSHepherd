@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/javadh75/SSHepherd/internal/authkeys/keywire"
 )
 
 // This file reads one authorized_keys line the way sshd does (review F002):
@@ -24,12 +26,13 @@ const fieldSeparators = " \t"
 const keyFieldSpace = "\n\v\f\r"
 
 // HybridKeyType is OpenSSH's ML-DSA-44/Ed25519 authorization key type.
-const HybridKeyType = "ssh-mldsa44-ed25519"
+const HybridKeyType = ssh.KeyAlgoMLDSA44Ed25519
 
 // ErrUnsupportedHybridKey identifies a hybrid declaration in inventory-only mode.
 var ErrUnsupportedHybridKey = errors.New("management of " + HybridKeyType + " authorization keys is disabled")
 
 var (
+	errDSACert      = errors.New("unsupported legacy DSA certificate " + certTypeDSA)
 	errNoKey        = errors.New("no key found")
 	errOpenQuote    = errors.New("unterminated quote in the options")
 	errNotKeyType   = errors.New("not a key type")
@@ -64,7 +67,7 @@ func readLine(s string, manageHybrid bool) (sshdLine, error) {
 	}
 	// A declared hybrid type is never an options field, even if a second
 	// key follows it on a malformed line.
-	if errors.Is(err, ErrUnsupportedHybridKey) || errors.Is(err, errMalformedHybrid) {
+	if errors.Is(err, ErrUnsupportedHybridKey) || errors.Is(err, errMalformedHybrid) || errors.Is(err, errDSACert) {
 		return sshdLine{}, err
 	}
 	end, ok := optionsEnd(cp)
@@ -92,6 +95,9 @@ func firstUseful(first, second error) error {
 // key field is base64 with whitespace inside skipped.
 func readKey(s string, manageHybrid bool) (publicMaterial, string, error) {
 	i := strings.IndexAny(s, fieldSeparators)
+	if s == certTypeDSA || (i >= 0 && s[:i] == certTypeDSA) {
+		return nil, "", errDSACert
+	}
 	if s == HybridKeyType {
 		pub, err := parseHybrid("", manageHybrid)
 		return pub, "", err
@@ -120,14 +126,28 @@ func readKey(s string, manageHybrid bool) (publicMaterial, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	pub, err := ssh.ParsePublicKey(blob)
+	pub, err := parseKeyBlob(blob, want)
 	if err != nil {
-		return nil, "", fmt.Errorf("key material: %w", err)
+		return nil, "", err
 	}
 	if pub.Type() != want {
 		return nil, "", fmt.Errorf("key type mismatch: declared %q, key material %q", name, pub.Type())
 	}
 	return pub, comment, nil
+}
+
+func parseKeyBlob(blob []byte, want string) (publicMaterial, error) {
+	var pub publicMaterial
+	var err error
+	if want == keyTypeDSA {
+		pub, err = keywire.ParseDSA(blob)
+	} else {
+		pub, err = ssh.ParsePublicKey(blob)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("key material: %w", err)
+	}
+	return pub, nil
 }
 
 // decodeKeyField decodes the key field as b64_pton does: whitespace
@@ -213,7 +233,6 @@ var keyTypeNames = map[string]string{
 	ssh.CertAlgoECDSA384v01:                       ssh.CertAlgoECDSA384v01,
 	ssh.CertAlgoECDSA521v01:                       ssh.CertAlgoECDSA521v01,
 	ssh.CertAlgoSKECDSA256v01:                     ssh.CertAlgoSKECDSA256v01,
-	certTypeDSA:                                   certTypeDSA,
 	ssh.CertAlgoRSAv01:                            ssh.CertAlgoRSAv01,
 	ssh.CertAlgoRSASHA256v01:                      ssh.CertAlgoRSAv01,
 	ssh.CertAlgoRSASHA512v01:                      ssh.CertAlgoRSAv01,
@@ -239,4 +258,11 @@ func asciiLower(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// SupportedCredentialType identifies canonical public key types SSHepherd can
+// offer as credentials. Historical DSA keys are read only for inventory.
+func SupportedCredentialType(name string) bool {
+	want, ok := keyTypeFor(name)
+	return name == HybridKeyType || (ok && want == name && name != keyTypeDSA)
 }

@@ -51,7 +51,7 @@ func FuzzMatchGlob(f *testing.F) {
 	f.Add("*?*?*", "aaaa")
 	f.Add("", "")
 	f.Fuzz(func(_ *testing.T, pattern, s string) {
-		_ = matchGlob(pattern, s)
+		_ = MatchHostGlob(pattern, s)
 	})
 }
 

@@ -2,11 +2,11 @@ package sshcfg
 
 import "strings"
 
-// matchGlob implements OpenSSH host-pattern matching: '*' matches any run of
+// MatchHostGlob implements OpenSSH host-pattern matching: '*' matches any run of
 // characters (including none), '?' matches exactly one. Case-sensitive,
 // byte-wise (host aliases are ASCII in practice). Iterative with single-star
 // backtracking, so it cannot blow the stack on hostile patterns.
-func matchGlob(pattern, s string) bool {
+func MatchHostGlob(pattern, s string) bool {
 	pi, si := 0, 0
 	star, starSi := -1, 0
 	for si < len(s) {
@@ -38,12 +38,12 @@ func matchPatterns(patterns []string, alias string) bool {
 	matched := false
 	for _, p := range patterns {
 		if neg, ok := strings.CutPrefix(p, "!"); ok {
-			if matchGlob(neg, alias) {
+			if MatchHostGlob(neg, alias) {
 				return false
 			}
 			continue
 		}
-		if matchGlob(p, alias) {
+		if MatchHostGlob(p, alias) {
 			matched = true
 		}
 	}

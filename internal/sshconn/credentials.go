@@ -138,15 +138,14 @@ func appendAgentSigners(out []ssh.Signer, seen map[string]bool, signers []ssh.Si
 }
 
 // usableAgentKey filters opaque identities before offering them or counting
-// them as held. A genuine OpenSSH agent can sign a plain composite key even
-// though the native SSH library cannot parse that format. Known certificate
-// types can authenticate but cannot prove a surviving authorization line.
+// them as held. Known certificate types can authenticate but cannot prove
+// a surviving authorization line.
 func usableAgentKey(pub ssh.PublicKey, allowCert bool) bool {
-	if pub.Type() == authkeys.HybridKeyType {
-		return authkeys.ValidHybridPublicBlob(pub.Marshal())
+	if !authkeys.SupportedCredentialType(pub.Type()) {
+		return false
 	}
 	parsed, err := ssh.ParsePublicKey(pub.Marshal())
-	if err != nil {
+	if err != nil || parsed.Type() != pub.Type() {
 		return false
 	}
 	_, cert := parsed.(*ssh.Certificate)

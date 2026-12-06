@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/javadh75/SSHepherd/internal/testkeys"
 )
 
@@ -35,7 +33,7 @@ func TestStrengthIssue(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tt.line))
+			_, pub, err := parseLine(tt.line, false)
 			if err != nil {
 				t.Fatal(err)
 			}

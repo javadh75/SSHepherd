@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -27,13 +28,22 @@ import (
 // world-writable path, a policy conflict naming the server), a policy
 // conflict in the manifest (D29, even with no server read), or a host key
 // that changed, changed type or is @revoked. Tool errors (exit 3) are the
-// caller's domain.
+// caller's domain. Operator patch assessments independently raise the exit
+// to 1 for unknown or 2 for affected.
 func ExitCode(cfg *config.Config, results []ServerResult) int {
 	if len(cfg.Conflicts()) > 0 {
 		return 2
 	}
 	code := 0
 	for _, r := range results {
+		for _, assessment := range r.PatchStatus {
+			switch assessment {
+			case "affected":
+				return 2
+			case "unknown":
+				code = 1
+			}
+		}
 		switch statusOf(cfg, r) {
 		case statusCritical:
 			return 2
@@ -122,6 +132,9 @@ func Render(w io.Writer, cfg *config.Config, results []ServerResult, opts Render
 	var hints Hints
 	for _, r := range results {
 		renderServer(w, cfg, r, pal, opts.Comments, &hints)
+		for _, advisory := range slices.Sorted(maps.Keys(r.PatchStatus)) {
+			fmt.Fprintf(w, "  Patch status (operator supplied) %s: %s\n", headText(advisory), headText(r.PatchStatus[advisory]))
+		}
 		fmt.Fprintln(w)
 	}
 	renderSummary(w, cfg, results)
@@ -712,6 +725,7 @@ func statusOf(cfg *config.Config, r ServerResult) serverStatus {
 // tallyCounts aggregates fleet outcomes for the summary line and the JSON
 // report. A critical server counts in both drift and critical.
 type tallyCounts struct {
+	patchStatusCounts                       map[string]int // server/advisory assessments, independent of SSH status
 	compliant, drift, critical, unreachable int
 	hostKeyAlerts                           int // distinct host keys that changed or are revoked (alertSource)
 	revokedKeys                             int // tombstoned keys installed, across reachable servers
@@ -753,6 +767,12 @@ func tallyResults(cfg *config.Config, results []ServerResult) tallyCounts {
 	alerted := map[string]bool{}
 	for _, r := range results {
 		c.revokedKeys += r.revokedCount(cfg)
+		for _, status := range r.PatchStatus {
+			if c.patchStatusCounts == nil {
+				c.patchStatusCounts = make(map[string]int)
+			}
+			c.patchStatusCounts[status]++
+		}
 		switch statusOf(cfg, r) {
 		case statusUnreachable:
 			c.unreachable++
@@ -800,6 +820,12 @@ func renderSummary(w io.Writer, cfg *config.Config, results []ServerResult) {
 	if c.jumpOnly > 0 {
 		jump = fmt.Sprintf(" · %d jump only", c.jumpOnly)
 	}
-	fmt.Fprintf(w, "Summary: %d/%d servers compliant · %d with drift (%d critical) · %d unreachable%s%s  → exit %d\n",
-		c.compliant, len(results), c.drift, c.critical, c.unreachable, alerts, jump, ExitCode(cfg, results))
+	scope, patches := "", ""
+	if p := c.patchStatusCounts; p != nil {
+		scope = "SSH audit "
+		patches = fmt.Sprintf(" · patch assessments: %d affected, %d unknown, %d patched, %d not applicable",
+			p["affected"], p["unknown"], p["patched"], p["not_applicable"])
+	}
+	fmt.Fprintf(w, "Summary: %s%d/%d servers compliant · %d with drift (%d critical) · %d unreachable%s%s%s  → exit %d\n",
+		scope, c.compliant, len(results), c.drift, c.critical, c.unreachable, alerts, jump, patches, ExitCode(cfg, results))
 }

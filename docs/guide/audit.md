@@ -8,6 +8,8 @@ Report drift between the manifest and each server's `authorized_keys`. Read-only
 | ---- | ------- | ----------- |
 | `--config` | `sshepherd.yaml` | Path to the manifest |
 | `--known-hosts` | `~/.ssh/known_hosts` | `known_hosts` path (strict checking) |
+| `--patch-inventory FILE` | none | Include trusted local assessments of the two OpenSSH advisories below. |
+| `--require-hybrid-kex` | off | Require ML-KEM/X25519 on every hop of each selected route for this audit. |
 | `--parallel` | `32` | Max concurrent server audits |
 | `--server` | all | Audit only this server (repeatable). An unknown name exits `3` before anything connects. A policy conflict anywhere in the manifest still exits `2` |
 | `--offer-all-keys` | off | Offer every loaded key to every server (default: only the keys the manifest grants there). |
@@ -18,6 +20,42 @@ Report drift between the manifest and each server's `authorized_keys`. Read-only
 | `--identity-passphrase PATH=FILE` | none | Passphrase file for one `--identity` key (repeatable); split at the **first** `=` — a key path containing `=` is unsupported |
 
 `--parallel` caps the whole run; at most 8 reads at a time go through one bastion.
+
+## OpenSSH patch inventory
+
+Start with internet-facing SSH servers and bastions. SSHepherd reads advisory decisions from a local inventory exported or reviewed by your operations team. Use the package revision from the running host, the distribution’s advisory for that release, and its effective SSH configuration. Distributions backport security fixes. Refresh the inventory after upgrades, configuration changes or reassigning a manifest name to another machine. Its accuracy and freshness depend on that process.
+
+| Advisory | What to check |
+| --- | --- |
+| CVE-2026-123158, password authentication bypass | Prioritize musl-based systems such as Alpine and embedded appliances. Verify the vendor fix for portable sshd on musl without PAM, particularly where password authentication is available. Confirm the patched daemon is running. A successful public-key login checks only one authentication path. [OpenSSH advisory](https://www.openssh.org/releasenotes.html#10.6p2) |
+| CVE-2026-110928, restricted keys and tunnel devices | If an account relies on `restrict`, verify the vendor patch and the effective `PermitTunnel` setting for that account. Keep `PermitTunnel no` wherever tunnel devices are unnecessary. Ordinary TCP forwarding through a bastion uses a separate setting. The vendor bulletin may group related tunnel-fix CVEs. [Amazon Linux advisory](https://alas.aws.amazon.com/AL2/ALAS2-2026-4154.html) |
+
+Use a regular JSON file of at most 1 MiB, keyed by exact manifest server names. For instance, an inventory for the private-route example might contain:
+
+```json
+{
+  "edge": {
+    "CVE-2026-123158": "affected",
+    "CVE-2026-110928": "unknown"
+  },
+  "db-1": {
+    "CVE-2026-123158": "not_applicable",
+    "CVE-2026-110928": "patched"
+  }
+}
+```
+
+Use `patched` for a verified vendor fix, `affected` for confirmed exposure, `not_applicable` for a verified inapplicable platform or deployment, and `unknown` when evidence is missing. Missing hosts or advisories default to `unknown`. Store the file somewhere writable only by trusted inventory maintainers.
+
+```sh
+sshepherd audit --patch-inventory patches.json --json
+```
+
+Each selected server gets a `patch_status` object, including unreachable and jump-only rows. Affected inventory raises audit's exit to 2, and unknown raises it to at least 1. Key-compliance status still describes the normal SSH audit. In JSON, `summary.patch_status_counts` counts individual server/advisory assessments, so one host can contribute to two counts. A patched entry cannot clear an SSH alert. Malformed inventory fails preflight with exit 3. When filtering, select the bastion as well as the destination to report both machines’ package assessments:
+
+```sh
+sshepherd audit --server edge --server db-1 --patch-inventory patches.json
+```
 
 ## Hybrid SSH
 
@@ -85,13 +123,7 @@ server setting to your reviewed manifest and run `sshepherd import --merge FILE`
 The SSH config's `IdentityFile` and default `id_mldsa44_ed25519.pub` can supply
 the public key. Import reads public material only.
 
-For SSHepherd to **log in** with the hybrid credential, load the private key with
-`ssh-add` into an OpenSSH 10.6 or later agent. This build uses that agent to sign.
-The released Go SSH library reads every entry in its `known_hosts` file. If your
-usual file contains hybrid host pins, point `--known-hosts` at a separate file containing
-independently verified classical host pins or supported host CA entries. A server
-offering only hybrid host authentication requires future Go SSH support. Direct
-hybrid private-key loading through `--identity` also requires that support.
+SSHepherd accepts an OpenSSH hybrid login key through `--identity` or an OpenSSH 10.6+ agent. To verify a hybrid host key, record its independently verified public key in `known_hosts`. A matching `@cert-authority` entry can also authorize a host certificate signed by that CA. Each bastion and destination has its own host identity. [Authentication](authentication.md)
 
 **Drift classes.** Besides missing, unauthorized and unparseable entries, these
 security-relevant classes make a server non-compliant, always on (exit 1 unless the

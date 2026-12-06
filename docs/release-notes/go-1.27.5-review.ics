@@ -1,0 +1,15 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//SSHepherd//Release Calendar//EN
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:go-1.27.5-security-review-20261208@sshepherd
+DTSTAMP:20261206T000000Z
+DTSTART;VALUE=DATE:20261208
+DTEND;VALUE=DATE:20261209
+SUMMARY:Review Go 1.27.5 security fixes for SSHepherd
+DESCRIPTION:After publication review the advisories and update Go pins.
+  Rebuild the CLI and container and run security and integration checks.
+URL:https://www.openwall.com/lists/oss-security/2026/12/02/12
+END:VEVENT
+END:VCALENDAR

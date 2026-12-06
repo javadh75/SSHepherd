@@ -1,0 +1,15 @@
+db-1 (deploy@10.0.2.1:22)
+  ✓  alice  SHA256:fe85JkIjo8VPe+XqXJGH5Mau1EMFdK1OdKvJUFicyA8  ssh-ed25519  present & authorized
+  → 1 authorized · 1 present · 0 missing · 0 unauthorized
+  Patch status (operator supplied) CVE-2026-110928: patched
+  Patch status (operator supplied) CVE-2026-123158: not_applicable
+
+edge (jump@edge.example.com:22)  jump only (not audited: nothing reads its authorized_keys)
+  Patch status (operator supplied) CVE-2026-110928: patched
+  Patch status (operator supplied) CVE-2026-123158: affected
+
+web-01 (deploy@10.0.1.1:22 via edge)  ERROR: read failed
+  Patch status (operator supplied) CVE-2026-110928: unknown
+  Patch status (operator supplied) CVE-2026-123158: unknown
+
+Summary: SSH audit 1/3 servers compliant · 0 with drift (0 critical) · 1 unreachable · 1 jump only · patch assessments: 1 affected, 2 unknown, 2 patched, 1 not applicable  → exit 2

@@ -75,7 +75,7 @@ func hostKeyHint(err error, presented ssh.PublicKey, srv config.Server, route []
 			"host is not in %s; verify the presented fingerprint out of band (on the server console: %s, or the cloud provider's console output), then compare before recording: %s — append only a line whose fingerprint matches",
 			kh.Path, consoleFingerprintCmd(presented), keyscanCompareCmd(presented, srv, route)), err)
 	}
-	if presented != nil && !typeRecorded(ke, presented.Type()) {
+	if presented != nil && !typeRecorded(ke, presented.Type(), kh) {
 		if anyVerifiableType(ke) {
 			return classifyHint(fleet.ErrorKindHostKeyTypeChanged, fmt.Sprintf(
 				"HOST KEY TYPE CHANGED for %s:%d — the server no longer presents any recorded key type (recorded: %s); possible impersonation; verify the presented fingerprint out of band (console: %s; compare with: %s) before touching known_hosts",
@@ -219,9 +219,9 @@ func keyscanType(keyType string) string {
 
 // typeRecorded reports whether known_hosts already records a key of the
 // presented type for this host.
-func typeRecorded(ke *knownhosts.KeyError, keyType string) bool {
+func typeRecorded(ke *knownhosts.KeyError, keyType string, kh *KnownHosts) bool {
 	for _, k := range ke.Want {
-		if k.Key != nil && k.Key.Type() == keyType {
+		if k.Key != nil && !kh.caLines[k.Line] && k.Key.Type() == keyType {
 			return true
 		}
 	}
@@ -238,7 +238,7 @@ func recordedTypes(ke *knownhosts.KeyError, kh *KnownHosts) []string {
 			continue
 		}
 		label := k.Key.Type()
-		if kh.isAuthority(k.Key) {
+		if kh.caLines[k.Line] {
 			label += " (CA)"
 		}
 		if !seen[label] {

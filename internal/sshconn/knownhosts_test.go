@@ -3,6 +3,8 @@ package sshconn
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -126,5 +128,77 @@ func TestHybridHostPin(t *testing.T) {
 	}
 	if algs := kh.HostKeyAlgorithms(address); len(algs) == 0 || algs[0] != hybrid {
 		t.Fatalf("pinned hybrid is not preferred: %v", algs)
+	}
+}
+
+func TestKnownHostsTrustRoles(t *testing.T) {
+	ca := sshtest.Signer(t, sshtest.Key(50))
+	host := sshtest.Signer(t, sshtest.Key(51))
+	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"web.example"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	const address = "web.example:22"
+	caLine := "@cert-authority *.example " + authorizedLine(ca.PublicKey())
+	pin := func(pattern string, key ssh.PublicKey) string { return pattern + " " + authorizedLine(key) }
+	for _, tc := range []struct {
+		name           string
+		lines          []string
+		key            ssh.PublicKey
+		addr           string
+		trust, revoked bool
+	}{
+		{"authority signs host certificate", []string{caLine}, cert, address, true, false},
+		{"certificate principal restricted", []string{caLine}, cert, "other.example:22", false, false},
+		{"authority alone for certificate use", []string{caLine}, ca.PublicKey(), address, false, false},
+		{"same material pinned on another host", []string{caLine, pin("other.example", ca.PublicKey())}, ca.PublicKey(), address, false, false},
+		{"separate matching pin", []string{caLine, pin("web.example", ca.PublicKey())}, ca.PublicKey(), address, true, false},
+		{"plain pin beside authority", []string{caLine, pin("web.example", host.PublicKey())}, host.PublicKey(), address, true, false},
+		{"global revocation overrides explicit pin", []string{pin("web.example", host.PublicKey()), pin("@revoked other.example", host.PublicKey())}, host.PublicKey(), address, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, err := LoadKnownHosts(sshtest.KnownHostsFile(t, tc.lines...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = k.callback(tc.addr, &net.TCPAddr{}, tc.key)
+			var revoked *knownhosts.RevokedError
+			if (err == nil) != tc.trust || errors.As(err, &revoked) != tc.revoked {
+				t.Fatalf("verification: %v", err)
+			}
+		})
+	}
+}
+
+func TestKnownHostsPatternAgreement(t *testing.T) {
+	key := sshtest.Signer(t, sshtest.Key(42)).PublicKey()
+	addresses := []string{"web:22", "web1:22", "web2:22", "web10:22", "web1:2222", "WEB1:22", "db:22", "[::1]:22", "[::1]:2222"}
+	patterns := []string{"web", "web?", "web*", "web**,db", "web*,!web2", "[web?]:2222", "::1", "[::1]:2222", knownhosts.HashHostname("web1"), knownhosts.HashHostname("[::1]:2222")}
+	for _, pattern := range patterns {
+		path := sshtest.KnownHostsFile(t, pattern+" "+authorizedLine(key))
+		k, err := LoadKnownHosts(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reference, err := knownhosts.New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, addr := range addresses {
+			remote := &net.TCPAddr{}
+			got, want := k.callback(addr, remote, key), reference(addr, remote, key)
+			if (got == nil) != (want == nil) {
+				t.Errorf("pattern %q address %q: got %v, upstream %v", pattern, addr, got, want)
+			}
+		}
+	}
+}
+
+func TestKnownHostsRefusesInvalidMixedFile(t *testing.T) {
+	key := authorizedLine(sshtest.Signer(t, sshtest.Key(42)).PublicKey())
+	for _, invalid := range []string{"@revoked * ssh-ed25519 invalid", "@other * " + key, "@cert-authority @revoked " + key, "[bad:2222 " + key, "! " + key, "|1|abc|bad " + key, "web " + testkeys.DSALine(t, 1)} {
+		if _, err := LoadKnownHosts(sshtest.KnownHostsFile(t, "web "+key, invalid)); err == nil || !strings.Contains(err.Error(), ":2:") {
+			t.Errorf("invalid second line accepted or unlocated: %v", err)
+		}
 	}
 }

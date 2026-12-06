@@ -4,8 +4,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
@@ -29,7 +31,6 @@ func typeTestKeys(t *testing.T) map[string]ssh.PublicKey {
 	}
 	add(parse(testkeys.Line(t, 21)))
 	add(parse(testkeys.RSALine(t, 21, 3072)))
-	add(parse(testkeys.DSALine(t, 21)))
 	for _, c := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
 		priv, err := ecdsa.GenerateKey(c, rand.Reader)
 		if err != nil {
@@ -76,7 +77,7 @@ func certFor(t *testing.T, pub ssh.PublicKey) *ssh.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := &ssh.Certificate{Key: pub, Serial: 1, CertType: ssh.UserCert, KeyId: "k", ValidBefore: ssh.CertTimeInfinity}
+	cert := &ssh.Certificate{Key: pub, Serial: 1, CertType: ssh.UserCert, KeyId: "k", ValidPrincipals: []string{"test"}, ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, ca); err != nil {
 		t.Fatalf("sign a %s certificate: %v", pub.Type(), err)
 	}
@@ -96,7 +97,6 @@ func TestEveryKeyTypeToken(t *testing.T) {
 		{"ecdsa-sha2-nistp384", "ecdsa-sha2-nistp384"},
 		{"ecdsa-sha2-nistp521", "ecdsa-sha2-nistp521"},
 		{"sk-ecdsa-sha2-nistp256@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"},
-		{"ssh-dss", "ssh-dss"},
 		{"ssh-rsa", "ssh-rsa"},
 		{"rsa-sha2-256", "ssh-rsa"},
 		{"rsa-sha2-512", "ssh-rsa"},
@@ -107,12 +107,12 @@ func TestEveryKeyTypeToken(t *testing.T) {
 		{"ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp384-cert-v01@openssh.com"},
 		{"ecdsa-sha2-nistp521-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com"},
 		{"sk-ecdsa-sha2-nistp256-cert-v01@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"},
-		{"ssh-dss-cert-v01@openssh.com", "ssh-dss-cert-v01@openssh.com"},
 		{"ssh-rsa-cert-v01@openssh.com", "ssh-rsa-cert-v01@openssh.com"},
 		{"rsa-sha2-256-cert-v01@openssh.com", "ssh-rsa-cert-v01@openssh.com"},
 		{"rsa-sha2-512-cert-v01@openssh.com", "ssh-rsa-cert-v01@openssh.com"},
 	}
-	if len(tokens) != len(keyTypeNames) {
+	// DSA has separate inventory-only coverage and no native parser or signer.
+	if len(tokens)+1 != len(keyTypeNames) {
 		t.Errorf("%d tokens tested, keyTypeNames has %d: test the new one", len(tokens), len(keyTypeNames))
 	}
 	for _, tt := range tokens {
@@ -146,5 +146,52 @@ func TestEveryKeyTypeToken(t *testing.T) {
 				t.Errorf("the sshd model refuses the %s line: %s", tt.token, sshdmodel.Read(line).Reason)
 			}
 		})
+	}
+}
+
+func TestScopedMLDSAKeyTypes(t *testing.T) {
+	composite, _, _, _, err := ssh.ParseAuthorizedKey([]byte(testkeys.HybridLine()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pure, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pub := range []ssh.PublicKey{pure, certFor(t, pure), certFor(t, composite)} {
+		t.Run(pub.Type(), func(t *testing.T) {
+			if SupportedCredentialType(pub.Type()) {
+				t.Fatal("unexpectedly supported")
+			}
+			if _, err := ParseManagedLine(string(ssh.MarshalAuthorizedKey(pub))); err == nil {
+				t.Fatal("unexpectedly managed")
+			}
+		})
+	}
+}
+
+func TestLegacyDSAInventory(t *testing.T) {
+	line := testkeys.DSALine(t, 9)
+	k := parseOne(t, line)
+	if k.Weak != WeakDSA || SupportedCredentialType(k.Type) {
+		t.Fatal("legacy DSA key classified as usable")
+	}
+	blob, err := base64.StdEncoding.DecodeString(strings.Fields(line)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]byte{blob[:len(blob)-1], append(blob, 0)} {
+		if _, err := ParseLine(keyTypeDSA + " " + base64.StdEncoding.EncodeToString(bad)); err == nil {
+			t.Fatal("accepted malformed DSA framing")
+		}
+	}
+	for _, line := range []string{certTypeDSA, certTypeDSA + " " + testkeys.Line(t, 1), "restrict " + certTypeDSA + " AAAA"} {
+		if _, err := ParseManagedLine(line); !errors.Is(err, errDSACert) {
+			t.Fatalf("expected unsupported DSA certificate, got %v", err)
+		}
 	}
 }

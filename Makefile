@@ -37,7 +37,7 @@ print-%: ; @echo $($*)
 # the go command downloads it once — and local runs match CI (Go 1.27). An
 # explicit GOTOOLCHAIN (environment or `make GOTOOLCHAIN=…`) always wins.
 GO_LINE := go1.27
-GO_PIN  := go1.27.3
+GO_PIN  := go1.27.4
 ifeq ($(origin GOTOOLCHAIN),undefined)
   ifneq ($(GO_LINE),$(shell $(GO) env GOVERSION | cut -d. -f1-2))
     export GOTOOLCHAIN := $(GO_PIN)

@@ -37,7 +37,13 @@ web-01 (deploy@10.0.1.1:22 via edge)
   SSH key exchange with web-01: curve25519-sha256 (classical), host key ssh-ed25519
 ```
 
-To enforce the policy on the database route, add the following field to the existing `db-1` entry:
+Try the strict exchange on this route before changing the manifest:
+
+```sh
+sshepherd audit --server db-1 --require-hybrid-kex
+```
+
+The flag applies to this audit only. The destination and each bastion must negotiate ML-KEM/X25519. To enforce the same policy on future audits and writes, add the following field to the existing `db-1` entry:
 
 ```yaml
     require_hybrid_kex: true

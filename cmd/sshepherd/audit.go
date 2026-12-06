@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,10 +28,12 @@ const (
 
 func newAuditCmd(a *app, stdout io.Writer) *cobra.Command {
 	var (
-		cf        connFlags
-		jsonOut   bool
-		comments  bool
-		serverSel []string
+		cf            connFlags
+		jsonOut       bool
+		comments      bool
+		serverSel     []string
+		inventoryPath string
+		requireHybrid bool
 	)
 	cmd := &cobra.Command{
 		Use:   "audit",
@@ -58,6 +62,19 @@ func newAuditCmd(a *app, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var inventory map[string]map[string]string
+			if cmd.Flags().Changed("patch-inventory") {
+				inventory, err = loadPatchInventory(inventoryPath, cfg)
+				if err != nil {
+					return fmt.Errorf("--patch-inventory: %w", err)
+				}
+			}
+			if requireHybrid {
+				targets = slices.Clone(targets)
+				for i := range targets {
+					targets[i].RequireHybridKEX = true
+				}
+			}
 			skipped := len(cfg.Servers) - len(targets)
 			// One render path for the empty-fleet early return and the main
 			// flow, so the two cannot drift apart.
@@ -79,12 +96,17 @@ func newAuditCmd(a *app, stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			for i := range results {
+				results[i].PatchStatus = inventory[results[i].Server.Name]
+			}
 			if err := render(results); err != nil {
 				return err
 			}
 			return auditVerdict(cfg, results)
 		},
 	}
+	cmd.Flags().StringVar(&inventoryPath, "patch-inventory", "", "report OpenSSH advisory assessments from trusted local JSON `FILE`")
+	cmd.Flags().BoolVar(&requireHybrid, "require-hybrid-kex", false, "require hybrid key exchange on every hop of each selected route for this audit")
 	cf.register(cmd, "max concurrent server audits")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the report as machine-readable JSON on stdout")
 	cmd.Flags().BoolVar(&comments, "comments", false,

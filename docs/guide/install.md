@@ -2,7 +2,7 @@
 
 [SSHepherd](../../README.md) / [Documentation](../../README.md#documentation)
 
-**From source** (Go 1.27.3+):
+**From source** (Go 1.27.4+):
 
 ```console
 $ go install github.com/javadh75/SSHepherd/cmd/sshepherd@latest

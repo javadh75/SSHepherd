@@ -146,3 +146,23 @@ access:
 		}
 	})
 }
+
+// The selected target inherits strict KEX on its enclosing bastion, while
+// package assessments contribute to the verdict only for selected machines.
+func TestAuditPilotSelectedBastionRoute(t *testing.T) {
+	hop, target, hopKey, targetKey, _, cfg := bastionFleet(t)
+	kh := sshtest.KnownHostsFile(t, hop.KnownHostsLine(hopKey.PublicKey()), target.KnownHostsLine(targetKey.PublicKey()))
+	inventory := writeConfig(t, `{"bastion":{"CVE-2026-123158":"affected"},"web-1":{"CVE-2026-110928":"patched","CVE-2026-123158":"patched"}}`)
+	args := []string{"audit", "--config", cfg, "--known-hosts", kh, "--patch-inventory", inventory, "--server", "web-1", "--json"}
+	var out, stderr bytes.Buffer
+	code := run(append(slices.Clone(args), "--require-hybrid-kex"), &out, &stderr)
+	if code != 1 || !strings.Contains(out.String(), `"via_failed": "bastion"`) || len(hop.Attempts()) != 0 || len(target.Attempts()) != 0 {
+		t.Fatalf("pilot reached an endpoint or graded the skipped bastion assessment: exit %d, report %s", code, &out)
+	}
+	out.Reset()
+	stderr.Reset()
+	code = run(args, &out, &stderr)
+	if code != 0 || !strings.Contains(out.String(), `"skipped": 1`) || strings.Contains(out.String(), `"affected"`) || len(target.Attempts()) == 0 {
+		t.Fatalf("ordinary audit after strict pilot: exit %d, report %s", code, &out)
+	}
+}

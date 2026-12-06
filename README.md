@@ -9,7 +9,7 @@ SSHepherd is a single binary that connects over SSH. It manages the configured a
 
 ## Try a read-only audit
 
-Install with Go 1.27.3 or later, or use a [signed release binary or container](docs/guide/install.md).
+Install with Go 1.27.4 or later, or use a [signed release binary or container](docs/guide/install.md).
 
 ```sh
 go install github.com/javadh75/SSHepherd/cmd/sshepherd@latest
@@ -103,6 +103,7 @@ These examples use the default manifest, `sshepherd.yaml`. Add `--config adopted
 
 ## Fleet recipes
 
+- [Check exposure to the OpenSSH password bypass and restricted-key tunnel advisories](docs/guide/audit.md#openssh-patch-inventory) with `sshepherd audit --patch-inventory patches.json`.
 - [Audit a private server through a bastion](docs/guide/private-routes.md#audit-a-private-server).
 - [Preserve Gitea’s forced-command keys alongside a team key](docs/guide/manifest.md#a-gitea-account).
 - [Pilot hybrid SSH key exchange on one route](docs/guide/private-routes.md#pilot-hybrid-key-exchange).
@@ -111,5 +112,6 @@ These examples use the default manifest, `sshepherd.yaml`. Add `--config adopted
 
 - **Set up access** — [manifest examples and fields](docs/guide/manifest.md), [authentication and CI](docs/guide/authentication.md), [bastions](docs/guide/manifest.md#bastions-via).
 - **Operate the fleet** — [commands and flags](docs/guide/commands.md), [monitoring exit codes](docs/guide/exit-codes.md), [safe writes and recovery](docs/guide/safety.md).
+- **Use a hybrid SSH identity** — [log in with a private key file or an agent and verify the server’s host key](docs/guide/authentication.md).
 - **Plan a post-quantum migration** — [audit negotiated SSH algorithms](docs/guide/audit.md#hybrid-ssh), then [rotate keys with a verified overlap](docs/guide/rotate.md#verified-operator-rotation).
 - **Contribute** — [build, test and explore the source](docs/guide/development.md). SSHepherd uses the [Apache 2.0 license](LICENSE).

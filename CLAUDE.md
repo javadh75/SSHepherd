@@ -30,7 +30,7 @@ SSHepherd centralizes and automates this.
 
 - Single-binary CLI, agentless where possible (manage the SSH keys that already exist;
   don't require installing a daemon on every box).
-- **Language:** Go (decided — `go.mod` targets Go 1.27.3; moved from 1.26 on 2026-11-07 for the crypto/x509 CVE fix and the longer support window).
+- **Language:** Go (decided — `go.mod` targets Go 1.27.4; moved from 1.26 on 2026-11-07 for the crypto/x509 CVE fix and the longer support window).
 - **SSH transport:** native `golang.org/x/crypto/ssh` (decided 2026-07) — no dependency on a
   host `ssh` binary; host-key verification via `x/crypto/ssh/knownhosts`, strict (no TOFU).
 - **Config format / CLI:** YAML source of truth (`gopkg.in/yaml.v3`); Cobra for subcommands.
@@ -82,7 +82,7 @@ Rules for the content:
 
 Every check below must pass before commit and in CI. They apply once Go code lands
 (`go.mod` + packages). Wire them into a single `make check` target so local and CI
-run the exact same commands. Target **Go 1.27.3** (go.mod). Listed cheapest-to-run first.
+run the exact same commands. Target **Go 1.27.4** (go.mod). Listed cheapest-to-run first.
 
 ### Formatting
 - `gofmt -l ./...` — must print nothing (fail if it lists any file).
@@ -303,7 +303,7 @@ including corporate use, while protecting contributors and users).
 
 ## Status
 
-Audit reports the initial negotiated SSH key exchange and its protection for each hop of a destination route in text and JSON, including authenticated hops of a failed read. See `docs/guide/audit.md`. Servers can require hybrid KEX on their complete route and opt in to managing OpenSSH composite authorized keys. Inventory-only remains the default. Rotate supports a fresh replacement-only login proof to finish a staged overlap.
+SSHepherd uses released x/crypto v0.60.0 for hybrid host verification and private-file signing. Host CA pins authorize certificates only. Audit accepts trusted per-host OpenSSH patch inventory and supports an audit-only strict hybrid key exchange pilot. Audit reports the initial negotiated SSH key exchange and its protection for each hop of a destination route in text and JSON, including authenticated hops of a failed read. See `docs/guide/audit.md`. Servers can require hybrid KEX on their complete route and opt in to managing OpenSSH composite authorized keys. Inventory-only remains the default. Rotate supports a fresh replacement-only login proof to finish a staged overlap.
 
 Early development. In place: a user-facing `README.md` covering install, the manifest
 schema, every command and flag, exit codes, and the write-path safety model (keep it

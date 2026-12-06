@@ -2,6 +2,8 @@
 
 [SSHepherd](../../README.md) / [Documentation](../../README.md#documentation)
 
+With `audit --patch-inventory FILE`, any affected assessment raises the exit to 2 and unknown raises it to at least 1. A malformed or unreadable inventory is a tool error (3). [Inventory format](audit.md#openssh-patch-inventory)
+
 Monitoring-style, one table shared by `audit`, `apply`, `revoke` and `rotate`
 (`adopt`, `import` and `validate` use `0`, `1` and `3` as their own footers below say):
 
@@ -29,11 +31,11 @@ Exit codes:
   0  compliant (a header serial below the manifest's is not drift)
   1  drift or unreachable servers (compliance not proven), including a server
      written by a newer manifest serial and a key installed where its access
-     was revoked
+     was revoked; also an unknown assessment in an enabled patch inventory
   2  critical: a missing operator or protected key or one that cannot log
      in, a changed or @revoked host key or a changed host key type, a
      world-writable managed path, a revoked key still installed, a forged
-     header serial, or a policy conflict in the manifest
+     header serial, a policy conflict, or an affected patch assessment
   3  tool error: bad flags, unloadable manifest, failed preflight, interrupted
 ```
 

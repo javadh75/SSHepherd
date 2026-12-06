@@ -3,6 +3,7 @@ package keyfile
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -124,6 +125,37 @@ func TestLoadUnencrypted(t *testing.T) {
 	}
 	if !strings.Contains(logs, "identity loaded") || !strings.Contains(logs, fpOf(t, ed)) {
 		t.Errorf("logs = %q, want the identity-loaded line with its fingerprint", logs)
+	}
+}
+
+func TestLoadCompositePrivateKey(t *testing.T) {
+	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		pass []byte
+	}{
+		{"unencrypted", nil},
+		{"encrypted", []byte("test-passphrase")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFS().key("/k", opensshPEM(t, key, tc.pass))
+			p := &fakePrompter{avail: true, answers: []string{string(tc.pass)}}
+			ids, _, err := load(t, f, Passphrases{}, p, "/k")
+			if err != nil || len(ids) != 1 || ids[0].Fingerprint != fpOf(t, key) {
+				t.Fatalf("composite private key loading failed: %v", err)
+			}
+			challenge := []byte("verify loaded composite signer")
+			sig, err := ids[0].Signer.Sign(rand.Reader, challenge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ids[0].Signer.PublicKey().Verify(challenge, sig); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

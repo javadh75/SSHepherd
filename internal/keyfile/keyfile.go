@@ -9,6 +9,8 @@ import (
 	"slices"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/javadh75/SSHepherd/internal/authkeys"
 )
 
 // promptAttempts matches ssh's NumberOfPasswordPrompts default.
@@ -222,6 +224,9 @@ func (l *loader) accept(c *candidate, raw any) error {
 	signer, err := ssh.NewSignerFromKey(raw)
 	if err != nil {
 		return fmt.Errorf("%s: unsupported private key: %w", c.path, err)
+	}
+	if !authkeys.SupportedCredentialType(signer.PublicKey().Type()) {
+		return fmt.Errorf("%s: unsupported private key type %q", c.path, signer.PublicKey().Type())
 	}
 	if c.pub != nil && ssh.FingerprintSHA256(c.pub) != ssh.FingerprintSHA256(signer.PublicKey()) {
 		return fmt.Errorf("%s: %s does not match the private key — refusing the key (regenerate the public half with `ssh-keygen -y -f %s`)", c.path, c.pubName, c.path)

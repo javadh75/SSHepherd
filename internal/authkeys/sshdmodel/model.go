@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/javadh75/SSHepherd/internal/authkeys/keywire"
 )
 
 // Verdict is sshd's reading of one line.
@@ -64,7 +66,7 @@ func Read(line string) Verdict {
 	if reason := ParseOptions(options); reason != "" {
 		return Verdict{Reason: "bad key options: " + reason}
 	}
-	return Verdict{Accepted: true, Fingerprint: ssh.FingerprintSHA256(pub)}
+	return Verdict{Accepted: true, Fingerprint: keywire.Fingerprint(pub.Marshal())}
 }
 
 // cstr is s up to its first NUL.
@@ -94,7 +96,7 @@ func strcspn(s string) int {
 }
 
 // sshkeyRead is sshkey_read: "" on success.
-func sshkeyRead(cp string) (ssh.PublicKey, string) {
+func sshkeyRead(cp string) (interface{ Marshal() []byte }, string) {
 	space := strcspn(cp)
 	if space == len(cp) {
 		return nil, "invalid format"
@@ -110,6 +112,13 @@ func sshkeyRead(cp string) (ssh.PublicKey, string) {
 	blob, ok := b64pton(rest[:strcspn(rest)])
 	if !ok {
 		return nil, "invalid format"
+	}
+	if typ == keyDSA {
+		k, err := keywire.ParseDSA(blob)
+		if err != nil {
+			return nil, "invalid key blob"
+		}
+		return k, ""
 	}
 	pub, err := ssh.ParsePublicKey(blob)
 	if err != nil {

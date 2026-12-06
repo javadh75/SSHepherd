@@ -51,9 +51,10 @@ type jsonSummary struct {
 	// RevokedKeys and PolicyConflicts are additive-optional (schema stays
 	// 1), omitted when zero: installed tombstoned keys across servers, and
 	// the manifest's policy conflicts.
-	RevokedKeys     int `json:"revoked_keys,omitempty"`
-	PolicyConflicts int `json:"policy_conflicts,omitempty"`
-	ExitCode        int `json:"exit_code"`
+	RevokedKeys       int            `json:"revoked_keys,omitempty"`
+	PolicyConflicts   int            `json:"policy_conflicts,omitempty"`
+	PatchStatusCounts map[string]int `json:"patch_status_counts,omitempty"`
+	ExitCode          int            `json:"exit_code"`
 }
 
 type jsonServer struct {
@@ -100,6 +101,7 @@ type jsonServer struct {
 	Posture         []jsonPosture       `json:"posture,omitempty"`
 	CriticalReasons []string            `json:"critical_reasons,omitempty"`
 	KeyExchanges    []fleet.KeyExchange `json:"key_exchanges,omitempty"`
+	PatchStatus     map[string]string   `json:"patch_status,omitempty"`
 }
 
 type jsonPosture struct {
@@ -213,17 +215,18 @@ func RenderJSON(w io.Writer, cfg *config.Config, results []ServerResult, opts JS
 	}
 	c := tallyResults(cfg, results)
 	rep.Summary = jsonSummary{
-		Servers:         len(results),
-		Skipped:         opts.Skipped,
-		Compliant:       c.compliant,
-		Drift:           c.drift,
-		Critical:        c.critical,
-		Unreachable:     c.unreachable,
-		JumpOnly:        c.jumpOnly,
-		HostKeyAlerts:   c.hostKeyAlerts,
-		RevokedKeys:     c.revokedKeys,
-		PolicyConflicts: len(rep.PolicyConflicts),
-		ExitCode:        ExitCode(cfg, results),
+		Servers:           len(results),
+		Skipped:           opts.Skipped,
+		Compliant:         c.compliant,
+		Drift:             c.drift,
+		Critical:          c.critical,
+		Unreachable:       c.unreachable,
+		JumpOnly:          c.jumpOnly,
+		HostKeyAlerts:     c.hostKeyAlerts,
+		RevokedKeys:       c.revokedKeys,
+		PolicyConflicts:   len(rep.PolicyConflicts),
+		PatchStatusCounts: c.patchStatusCounts,
+		ExitCode:          ExitCode(cfg, results),
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -242,6 +245,7 @@ func jsonServerFor(cfg *config.Config, r ServerResult, opts JSONOptions) jsonSer
 		AuthorizedKeysFile: r.Server.AuthorizedKeysFile,
 		Via:                r.Server.Via,
 		KeyExchanges:       r.KeyExchanges,
+		PatchStatus:        r.PatchStatus,
 		Status:             string(statusOf(cfg, r)),
 		Keys: jsonKeySets{
 			Present:      []jsonKey{},

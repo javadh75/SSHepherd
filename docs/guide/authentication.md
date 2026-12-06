@@ -25,6 +25,14 @@ guard cannot prove survives). A `KEY-cert.pub` next to an `--identity` key is no
 loaded (`certificate KEY-cert.pub not used; authenticating with the plain key`).
 `apply` with only certificates is refused before anything is read.
 
+**Hybrid keys.** For a server configured to accept your OpenSSH ML-DSA-44/Ed25519 login key, pass the private file directly or load it into an OpenSSH 10.6+ agent. The manifest setting `manage_hybrid_keys: true` controls authorized-key file management. Host identity is verified separately against your `known_hosts`.
+
+```sh
+sshepherd audit --server web-1 --identity ~/.ssh/id_mldsa44_ed25519
+```
+
+**Host CA trust.** Use `@cert-authority` for the key that signs host certificates. The certificate must include the requested hostname as a principal. A host presenting a plain key needs its own matching plain-key pin. If a host starts presenting a CA key directly, investigate the host configuration and key custody before changing any pins.
+
 **Passphrases.** An encrypted key is unlocked by the first source that applies:
 
 1. its `--identity-passphrase PATH=FILE` mapping — a wrong passphrase there is an

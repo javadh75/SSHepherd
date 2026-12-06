@@ -34,15 +34,18 @@ func ed25519Key(t *testing.T, seed byte) ssh.PublicKey {
 	return k
 }
 
-// dsaKey is an ssh-dss key: a type known_hosts can record and x/crypto
-// cannot verify.
-func dsaKey(t *testing.T) ssh.PublicKey {
+// securityKey is a parseable hardware-backed key outside the host algorithm list.
+func securityKey(t *testing.T) ssh.PublicKey {
 	t.Helper()
-	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(testkeys.DSALine(t, 1)))
+	key, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+		Format      string
+		Key         []byte
+		Application string
+	}{ssh.KeyAlgoSKED25519, make([]byte, 32), "ssh:"}))
 	if err != nil {
-		t.Fatalf("parse dsa key: %v", err)
+		t.Fatal(err)
 	}
-	return k
+	return key
 }
 
 // ecdsaKey generates an ECDSA host key — a different type than ed25519Key.
@@ -262,12 +265,12 @@ func TestHostKeyHint(t *testing.T) {
 		}
 	})
 	t.Run("only unsupported types recorded stays unrecorded, not alarmed", func(t *testing.T) {
-		ke := &knownhosts.KeyError{Want: []knownhosts.KnownKey{{Key: dsaKey(t)}}}
+		ke := &knownhosts.KeyError{Want: []knownhosts.KnownKey{{Key: securityKey(t)}}}
 		msg, hint := splitHint(t, hostKeyHint(ke, ecdsaKey(t), srv, nil, kh))
 		if strings.Contains(msg+hint, "CHANGED") {
 			t.Errorf("hint = %q, must not raise an alarm", hint)
 		}
-		if !strings.Contains(hint, "not recorded in known_hosts") || !strings.Contains(hint, "recorded: ssh-dss") {
+		if !strings.Contains(hint, "not recorded in known_hosts") || !strings.Contains(hint, "recorded: sk-ssh-ed25519@openssh.com") {
 			t.Errorf("hint = %q", hint)
 		}
 	})
@@ -298,7 +301,7 @@ func TestHostKeyHint(t *testing.T) {
 			{"unknown", &knownhosts.KeyError{}, ed25519Key(t, 1), fleet.ErrorKindHostKeyUnknown},
 			{"changed", recorded, ed25519Key(t, 1), fleet.ErrorKindHostKeyChanged},
 			{"type changed", recorded, ecdsaKey(t), fleet.ErrorKindHostKeyTypeChanged},
-			{"unrecorded type", &knownhosts.KeyError{Want: []knownhosts.KnownKey{{Key: dsaKey(t)}}}, ecdsaKey(t), fleet.ErrorKindHostKeyTypeUnrecorded},
+			{"unrecorded type", &knownhosts.KeyError{Want: []knownhosts.KnownKey{{Key: securityKey(t)}}}, ecdsaKey(t), fleet.ErrorKindHostKeyTypeUnrecorded},
 			{"revoked", &knownhosts.RevokedError{}, ed25519Key(t, 1), fleet.ErrorKindHostKeyRevoked},
 			{"other", errors.New("ssh: no authorities for hostname: x:22"), ed25519Key(t, 1), fleet.ErrorKindHostKey},
 		} {

@@ -232,6 +232,7 @@ func TestHybridFingerprint(t *testing.T) {
 		{"long key", encode(ssh.Marshal(wireKey{wire.Name, make([]byte, 1345)})), ""},
 		{"oversized field", strings.Repeat("A", len(field)*32), ""},
 		{"incorrect type length", encode(badTypeLength), ""},
+		{"full length without padding or wire headers", strings.Repeat("A", len(field)), ""},
 		{"padded truncation", field[:len(field)-1] + "=", ""},
 		{"other algorithm same length", encode(ssh.Marshal(wireKey{strings.ToUpper(wire.Name), wire.Key})), ""},
 		{"trailing byte", encode(append(blob, 0)), ""},
