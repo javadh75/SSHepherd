@@ -9,7 +9,7 @@ SSHepherd is a single binary that connects over SSH. It manages the configured a
 
 ## Try a read-only audit
 
-Install with Go 1.27.4 or later, or use a [signed release binary or container](docs/guide/install.md).
+Install with Go 1.27.5 or later, or use a [signed release binary or container](docs/guide/install.md).
 
 ```sh
 go install github.com/javadh75/SSHepherd/cmd/sshepherd@latest

@@ -30,7 +30,7 @@ needed change when `go.mod`/`go.sum` are not tidy, and never rewrites them. Re-r
 different Go toolchain, and `make gosec` fails if gosec cannot type-check the code. The gate supports the Go 1.27 line (what CI runs): when the
 `go` on your `PATH` is from another line (e.g. Homebrew's newest), every `make`
 target — and the pre-push hook, which goes through `make` — runs under the pinned
-`go1.27.4` instead, which the `go` command downloads once. Set `GOTOOLCHAIN`
+`go1.27.5` instead, which the `go` command downloads once. Set `GOTOOLCHAIN`
 yourself (`make GOTOOLCHAIN=local …`) to override.
 
 The gate includes `gofmt`, `go vet`, `golangci-lint`, whole-program `deadcode`,
