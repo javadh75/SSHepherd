@@ -5,7 +5,7 @@
 # Cross-compile: the Go toolchain runs on the build host's platform and emits
 # the target's binary (pure Go, CGO off), so a multi-arch build never runs the
 # compiler under QEMU. The runtime stage has no RUN, so it needs no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 
 # Build with the pinned image's Go — never silently download another toolchain
